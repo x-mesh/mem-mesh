@@ -1188,6 +1188,63 @@ async def test_full_transcript_and_tool_payload_are_held_before_judgment(
     assert original["status"] == "canonical"
 
 
+class CapturingMergeProvider(MergeProvider):
+    def __init__(self):
+        super().__init__()
+        self.evidence = []
+
+    async def reconcile_group(self, evidence):
+        self.evidence = evidence
+        return await super().reconcile_group(evidence)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("retain", [True, False])
+async def test_enriched_transcript_is_judged_from_its_abstract(temp_db, retain):
+    from app.core.services.enrich_store import EnrichmentStore
+
+    transcript = "Q: Investigate the entire session.\n\nA: Private transcript marker."
+    await _add_memory(temp_db, "m1", transcript)
+    await _add_memory(temp_db, "m2", "Distilled project fact.")
+    await EnrichmentStore(temp_db).upsert(
+        memory_id="m1", title="Cache fix", abstract="The cache key omitted the project."
+    )
+    service = MemoryReconcilerService(temp_db)
+    await service.set_policy("reconciler-project", {"retain_evidence_content": retain})
+    await service.create_run("reconciler-project")
+    provider = CapturingMergeProvider()
+
+    await service.process_next("worker-1", provider)
+
+    assert provider.calls == 1
+    sent = {item["memory_id"]: item for item in provider.evidence}
+    assert sent["m1"]["content"] == "The cache key omitted the project."
+    assert sent["m1"]["content_source"] == "enrichment_abstract"
+    assert sent["m1"]["title"] == "Cache fix"
+    assert sent["m2"]["content_source"] == "memory"
+    assert "Private transcript marker" not in json.dumps(provider.evidence)
+
+
+@pytest.mark.asyncio
+async def test_tool_payload_is_held_even_with_an_abstract(temp_db):
+    from app.core.services.enrich_store import EnrichmentStore
+
+    await _add_memory(
+        temp_db, "m1", '{"type": "tool_result", "content": "Private tool marker"}'
+    )
+    await _add_memory(temp_db, "m2", "Distilled project fact.")
+    await EnrichmentStore(temp_db).upsert(memory_id="m1", abstract="A tool ran.")
+    service = MemoryReconcilerService(temp_db)
+    await service.create_run("reconciler-project")
+    provider = MergeProvider()
+
+    result = await service.process_next("worker-1", provider)
+
+    assert result["status"] == "needs_review"
+    assert "excluded evidence" in result["error"]
+    assert provider.calls == 0
+
+
 @pytest.mark.asyncio
 async def test_oversized_source_is_held_without_judging_truncated_text(
     temp_db, monkeypatch
@@ -1335,6 +1392,38 @@ async def test_existing_embeddings_detect_paraphrase_group(temp_db):
         signal["kind"] == "embedding_similarity"
         for signal in json.loads(candidate["signal_json"])
     )
+
+
+def test_detector_requires_every_member_to_match():
+    import numpy as np
+
+    def snapshot(memory_id, content):
+        return {
+            "memory_id": memory_id,
+            "content": content,
+            "anchors": None,
+            "relations": [],
+            "metadata": {"created_at": "2026-10-01T10:00:00+00:00", "source": "s"},
+        }
+
+    snapshots = [
+        snapshot("m1", "alpha"),
+        snapshot("m2", "bravo"),
+        snapshot("m3", "charlie"),
+    ]
+    # m2 and m3 each resemble m1 but not each other: two tasks on one topic.
+    vectors = {
+        "m1": np.array([1.0, 0.0], dtype=np.float32),
+        "m2": np.array([0.8, 0.6], dtype=np.float32),
+        "m3": np.array([0.8, -0.6], dtype=np.float32),
+    }
+
+    groups = MemoryReconcilerService._detect_groups(None, snapshots, vectors, 0.7)
+
+    # m3 is left alone; a lone non-automatic memory is not a candidate.
+    assert [[item["memory_id"] for item in group] for group, _ in groups] == [
+        ["m1", "m2"]
+    ]
 
 
 @pytest.mark.asyncio
