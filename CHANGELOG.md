@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.41.0] - 2026-12-03
+
 ### Added
 
 - 메모리 주입 holdout을 추가했다. `MEM_MESH_INJECTION_HOLDOUT_RATE`(기본 `0`)로 정한 비율의 턴은 검색과 기록만 하고 주입하지 않는다. `weekly_review`의 `injection_ab`가 주입한 턴과 holdout 턴의 활용률을 비교한다. (schema v21, `injected_memories.holdout`)
