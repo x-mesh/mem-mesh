@@ -19,7 +19,7 @@ from typing import List
 # compute_content_hash().
 # ---------------------------------------------------------------------------
 
-PROMPT_VERSION: int = 31
+PROMPT_VERSION: int = 32
 
 
 # ---------------------------------------------------------------------------
@@ -106,9 +106,12 @@ CORE_RULES: List[Rule] = [
             "read-only analysis, or basic checks, do not create a pin. Do not "
             "reuse an unrelated in_progress pin. State exactly one of "
             "`Pin created: <id>` or `No pin created: <reason>`. When the work is "
-            "done, call pin_complete immediately; do not leave an active pin "
-            "before the final response. (importance: 3=normal, 4=important, "
-            "5=architecture)"
+            "done, call pin_complete immediately. If it is not finished this "
+            "turn (blocked, waiting on the user, or continuing later), leave "
+            "the pin in_progress and say so in the response; never complete a "
+            "pin for unfinished work. When a later session resumes that work, "
+            "continue the same pin instead of creating a new one. (importance: "
+            "3=normal, 4=important, 5=architecture)"
         ),
     ),
     Rule(
@@ -219,7 +222,8 @@ PIN_CRITERIA = PinCriteria(
         'mcp_mem_mesh_pin_add(content="[one-line summary]", '
         'project_id="{project_id}", importance=3, tags=[...])\n'
         'Response marker: "Pin created: <id>" or "No pin created: <reason>"\n'
-        'On completion: mcp_mem_mesh_pin_complete(pin_id="...") - required'
+        'On completion: mcp_mem_mesh_pin_complete(pin_id="...") - required '
+        "once the work is done; unfinished work stays in_progress"
     ),
 )
 
@@ -303,4 +307,4 @@ def compute_content_hash() -> str:
 # Pinned fingerprint of the definitions above. Regenerate after an intended
 # rule change with:
 #   python -c "from app.cli.prompts.behaviors import compute_content_hash as h; print(h())"
-PROMPT_CONTENT_HASH: str = "32565250757a13e7"
+PROMPT_CONTENT_HASH: str = "22072e81bc139998"

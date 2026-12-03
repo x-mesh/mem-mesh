@@ -34,6 +34,17 @@ def test_rules_text_includes_pin_gate_contract() -> None:
     assert_no_hangul(text)
 
 
+def test_rules_keep_unfinished_pins_in_progress() -> None:
+    rules = render_rules_text("demo-project")
+    block = render_claude_project_rules("demo-project")
+
+    for text in (rules, block):
+        assert "never complete" in text
+        assert "in_progress" in text
+    assert "do not leave an active pin before the final response" not in rules
+    assert "before the final response" not in block
+
+
 def test_claude_project_rules_render_managed_block() -> None:
     text = render_claude_project_rules("demo-project")
 

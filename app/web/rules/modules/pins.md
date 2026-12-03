@@ -38,7 +38,10 @@ Pin created: <id>
 No pin created: <reason>
 ```
 
-Do not leave an active pin before the final response.
+Call `pin_complete` when the work is done. If the work is not finished this
+turn, leave the pin `in_progress` and say so. Never complete a pin for
+unfinished work. When a later session resumes that work, continue the same pin
+instead of creating a new one.
 
 ## Status and Importance
 
