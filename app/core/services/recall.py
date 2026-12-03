@@ -28,6 +28,13 @@ logger = logging.getLogger(__name__)
 # 재사용 가치가 높은 카테고리만 surface (bug 50% 편향·대화 덤프 노이즈 회피).
 _SURFACE_CATEGORIES: Set[str] = {"decision", "code_snippet", "incident"}
 
+# Enrichment kinds that mark a progress report rather than reusable knowledge.
+# The enrich label may only remove a memory from surfacing, never admit one: in a
+# 2026-12 prod sample its "decision"/"incident" labels were mostly completion
+# reports, while its "task"/"note" labels reliably caught release, build and
+# status turns that the keyword category had filed as decision/code_snippet.
+_DEMOTED_KINDS: Set[str] = {"task", "note"}
+
 
 async def surface_relevant_memories(
     search_service: Any,
@@ -72,6 +79,18 @@ async def surface_relevant_memories(
         return []
 
     items = getattr(result, "results", None) or []
+    kinds = {
+        mid: (enr.get("display_kind") or "").strip().lower()
+        for mid, enr in (
+            await fetch_enrichment_map(
+                getattr(search_service, "db", None),
+                [
+                    (r.get("id") if isinstance(r, dict) else getattr(r, "id", None))
+                    for r in items
+                ],
+            )
+        ).items()
+    }
 
     # Selection-stage stale gate (t12): drop memories a client verified as stale
     # (anchors rotted) so they never reach the SessionStart injection or the
@@ -98,6 +117,8 @@ async def surface_relevant_memories(
             else r.get("category")
         )
         if cats and cat not in cats:
+            continue
+        if kinds.get(str(rid)) in _DEMOTED_KINDS:
             continue
         score = (
             getattr(r, "similarity_score", 0.0)
@@ -708,6 +729,23 @@ async def fetch_lessons(
     ]
 
 
+def display_category(
+    category: Optional[str], display_kind: Optional[str]
+) -> Optional[str]:
+    """The label to show for a memory: the enrich kind when it is a known kind.
+
+    The stored category comes from keyword matching at save time; the enrich
+    kind is an LLM reading of the content and was the better label in most of a
+    2026-12 prod sample. Unknown legacy kinds ("task_completion", …) keep the
+    stored category. Only the shown label changes; selection rules and search
+    filters still use the stored category.
+    """
+    kind = (display_kind or "").strip().lower()
+    if kind in _CURATABLE_CATEGORIES or kind in {"reference", "task", "note"}:
+        return kind
+    return category
+
+
 async def attach_enrichment(db: Any, memories: List[dict]) -> List[dict]:
     """정규화된 dict 목록에 enrichment(title/abstract)를 배치 병합(in-place).
 
@@ -727,6 +765,7 @@ async def attach_enrichment(db: Any, memories: List[dict]) -> List[dict]:
             m["title"] = enr["title"]
         if not m.get("abstract") and enr.get("abstract"):
             m["abstract"] = enr["abstract"]
+        m["category"] = display_category(m.get("category"), enr.get("display_kind"))
     return memories
 
 
