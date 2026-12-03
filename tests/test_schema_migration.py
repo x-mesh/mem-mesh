@@ -248,7 +248,7 @@ async def test_add_column_if_missing():
 
 def test_current_schema_version_includes_memory_reconciler():
     """CURRENT_SCHEMA_VERSION includes the Memory Reconciler ledger."""
-    assert CURRENT_SCHEMA_VERSION == 20
+    assert CURRENT_SCHEMA_VERSION >= 20
 
 
 @pytest.mark.asyncio
@@ -365,6 +365,8 @@ async def test_v12_new_db_has_injection_table_and_anchors(temp_db_path):
         "utilized",
         "judged_at",
         "judge_method",
+        # v21 A/B holdout flag.
+        "holdout",
     ):
         assert col in inj_cols
 

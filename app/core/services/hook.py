@@ -13,6 +13,7 @@ Reconstructing from the event stream is both transcript-file-free (works for
 remote / Docker deployments) and more reliable than re-parsing JSONL.
 """
 
+import hashlib
 import logging
 import re
 import weakref
@@ -206,6 +207,20 @@ def _keyword_in_message(keyword: str, message_lower: str) -> bool:
     return re.search(rf"\b{re.escape(keyword)}\b", message_lower) is not None
 
 
+def injection_holdout(ide_session_id: str, turn_index: int, rate: float) -> bool:
+    """Whether this turn's injection is withheld as the A/B baseline.
+
+    The whole turn is held out, not single memories, because memories retrieved
+    together share keywords with each other. The draw is deterministic per
+    (session, turn) so a retried hook decides the same way; hashlib is used
+    because the built-in hash() is salted per process.
+    """
+    if not ide_session_id or rate <= 0:
+        return False
+    digest = hashlib.sha256(f"{ide_session_id}:{turn_index}".encode()).digest()
+    return int.from_bytes(digest[:8], "big") / 2**64 < rate
+
+
 def _id_referenced(memory_id: str, message_lower: str) -> bool:
     """Whether the memory id's >= 8-hex prefix appears in the lowercased message."""
     if not memory_id:
@@ -302,6 +317,44 @@ class HookService:
             (ide_session_id,),
         )
         return bool(row and row["c"])
+
+    async def reports_own_save(
+        self, ide_session_id: str, project_id: str, message: str
+    ) -> bool:
+        """Whether the message reports a memory the agent saved during this turn.
+
+        The Stop hook sees only the assistant's text, and an MCP tool call never
+        appears in it. A turn that saved via ``add`` was therefore saved again
+        as its own report ("saved 02f2a10b and completed the pin"). Only a
+        memory whose id the message quotes counts: another session's save in
+        the same project must not suppress this turn's save. Hook saves carry
+        the ``auto-save`` tag and are excluded. julianday() compares the two
+        timestamp spellings (``Z`` and ``+00:00``) correctly.
+        """
+        if not ide_session_id or not message:
+            return False
+        turn = await self.db.fetchone(
+            """
+            SELECT created_at FROM hook_events
+            WHERE ide_session_id = ? AND event_name = ?
+            ORDER BY turn_index DESC
+            LIMIT 1
+            """,
+            (ide_session_id, _COUNT_EVENT),
+        )
+        if not turn:
+            return False
+        rows = await self.db.fetchall(
+            """
+            SELECT id FROM memories
+            WHERE project_id = ?
+              AND julianday(created_at) >= julianday(?)
+              AND COALESCE(tags, '') NOT LIKE '%"auto-save"%'
+            """,
+            (project_id, turn["created_at"]),
+        )
+        message_lower = message.lower()
+        return any(_id_referenced(row["id"], message_lower) for row in rows)
 
     async def get_last_prompt(
         self, ide_session_id: str, before: Optional[float] = None
@@ -468,6 +521,7 @@ class HookService:
         memory_ids: list[str],
         turn_index: int,
         injected_via: str,
+        holdout: bool = False,
     ) -> int:
         """Record the memories actually injected into an IDE session's context.
 
@@ -489,6 +543,10 @@ class HookService:
         is skipped, and any write failure is rolled back, logged, and swallowed so
         a hook response is never blocked. Returns rows written (0 when skipped or
         on failure).
+
+        ``holdout=True`` records a retrieved set that was deliberately withheld
+        from the context (see :func:`injection_holdout`). The Stop-time judge
+        scores it like any other row, which gives the A/B baseline.
         """
         if not ide_session_id:
             return 0
@@ -504,8 +562,9 @@ class HookService:
                         """
                         INSERT INTO injected_memories (
                             id, project_id, ide_session_id, memory_id,
-                            turn_index, position, injected_via, created_at
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                            turn_index, position, injected_via, created_at,
+                            holdout
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """,
                         (
                             str(uuid4()),
@@ -516,6 +575,7 @@ class HookService:
                             position,
                             injected_via,
                             now,
+                            1 if holdout else 0,
                         ),
                     )
         except Exception as e:  # noqa: BLE001 — hooks must not break the session

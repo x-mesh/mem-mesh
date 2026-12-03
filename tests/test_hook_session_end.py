@@ -56,9 +56,12 @@ class TestPreCompactTemplate:
         assert len(content) > 50
         assert "#!/bin/bash" in content
 
-    def test_template_has_auto_ended_summary(self) -> None:
+    def test_template_lets_server_build_summary(self) -> None:
+        # A fixed summary string suppresses the server's narrative summary,
+        # which is the only place the unfinished pin is recorded on the session.
         content = _load_template("precompact.sh")
-        assert "Auto-ended" in content
+        assert 'end-by-project/${PROJECT_DIR}"' in content
+        assert "summary=" not in content
 
     def test_template_calls_end_by_project(self) -> None:
         content = _load_template("precompact.sh")
@@ -102,9 +105,10 @@ class TestLocalPreCompactTemplate:
         assert "#!/bin/bash" in content
         assert "__MEM_MESH_PATH__" in content
 
-    def test_template_has_auto_ended_summary(self) -> None:
+    def test_template_lets_server_build_summary(self) -> None:
         content = _load_template("local-precompact.sh")
-        assert "Auto-ended by PreCompact hook" in content
+        assert "end_session_by_project(project_dir)" in content
+        assert "Auto-ended" not in content
 
 
 class TestHookProfilesIncludeNewHooks:

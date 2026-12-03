@@ -26,7 +26,7 @@ from httpx import ASGITransport, AsyncClient
 import app.core.services.recall as recall_mod
 import app.web.dashboard.route_modules.hooks as hooks_mod
 from app.core.database.base import Database
-from app.core.services.hook import HookService
+from app.core.services.hook import HookService, injection_holdout
 from app.web.dashboard.route_modules.hooks import router as hooks_router
 
 
@@ -225,6 +225,73 @@ async def test_user_prompt_submit_records_injected_memories(monkeypatch):
         assert {row["injected_via"] for row in rows} == {"user_prompt_submit"}
         assert {row["ide_session_id"] for row in rows} == {"sess-2"}
         assert {row["turn_index"] for row in rows} == {0}
+
+
+async def _post_prompt(monkeypatch, db, session_id="sess-h"):
+    hook_service = _quiet_hook_service(db)
+    monkeypatch.setattr(
+        hooks_mod,
+        "get_services",
+        lambda: {
+            "search_service": _search_stub(
+                [_result("mem-x", 0.9), _result("mem-y", 0.8)]
+            ),
+            "embedding_service": SimpleNamespace(is_ready=True),
+        },
+    )
+    app, get_hook_service, get_pin_service, _ = _app()
+    app.dependency_overrides[get_hook_service] = lambda: hook_service
+    app.dependency_overrides[get_pin_service] = lambda: SimpleNamespace(
+        get_pins=AsyncMock(return_value=[])
+    )
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://t") as client:
+        return await client.post(
+            "/api/hooks/claude/user-prompt-submit",
+            json={"session_id": session_id, "cwd": "/tmp/mem-mesh", "prompt": _PROMPT},
+        )
+
+
+@pytest.mark.asyncio
+async def test_held_out_turn_records_but_does_not_inject(monkeypatch):
+    """At holdout rate 1 every turn is held out: the retrieved set is recorded
+    with holdout=1 but nothing reaches additionalContext."""
+    monkeypatch.setenv("MEM_MESH_SEARCH_THRESHOLD", "0.75")
+    monkeypatch.setenv("MEM_MESH_INJECTION_HOLDOUT_RATE", "1")
+    async with _temp_db() as db:
+        r = await _post_prompt(monkeypatch, db)
+
+        assert r.status_code == 200
+        assert "Related Memories" not in r.text
+        rows = await _injected_rows(db)
+        assert [row["memory_id"] for row in rows] == ["mem-x", "mem-y"]
+        assert {row["holdout"] for row in rows} == {1}
+
+
+@pytest.mark.asyncio
+async def test_holdout_is_off_by_default(monkeypatch):
+    """Without MEM_MESH_INJECTION_HOLDOUT_RATE nothing is withheld."""
+    monkeypatch.setenv("MEM_MESH_SEARCH_THRESHOLD", "0.75")
+    monkeypatch.delenv("MEM_MESH_INJECTION_HOLDOUT_RATE", raising=False)
+    async with _temp_db() as db:
+        r = await _post_prompt(monkeypatch, db)
+
+        assert "Related Memories" in r.json()["hookSpecificOutput"]["additionalContext"]
+        rows = await _injected_rows(db)
+        assert {row["holdout"] for row in rows} == {0}
+
+
+def test_injection_holdout_bounds_and_determinism():
+    assert injection_holdout("sess", 3, 0.0) is False
+    assert injection_holdout("sess", 3, 1.0) is True
+    # No session id → no join key for the judge, so never withhold.
+    assert injection_holdout("", 3, 1.0) is False
+    assert injection_holdout("sess", 3, 0.5) == injection_holdout("sess", 3, 0.5)
+
+
+def test_injection_holdout_rate_is_roughly_honoured():
+    held = sum(injection_holdout(f"s{i}", i % 7, 0.15) for i in range(4000))
+    assert 0.12 < held / 4000 < 0.18
 
 
 @pytest.mark.asyncio

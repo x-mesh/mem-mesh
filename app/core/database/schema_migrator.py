@@ -18,7 +18,7 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 # Current schema version - increment when adding new migrations
-CURRENT_SCHEMA_VERSION = 20
+CURRENT_SCHEMA_VERSION = 21
 
 
 class SchemaMigrator:
@@ -53,6 +53,7 @@ class SchemaMigrator:
             18: self._migration_v18_external_llm_policy,
             19: self._migration_v19_memory_read_revision,
             20: self._migration_v20_reconciler_protection,
+            21: self._migration_v21_injection_holdout,
         }
 
     async def migrate(self) -> None:
@@ -740,3 +741,18 @@ class SchemaMigrator:
             "state_value = CAST(CAST(state_value AS INTEGER) + 1 AS TEXT), "
             "updated_at = excluded.updated_at; END"
         )
+
+    async def _migration_v21_injection_holdout(
+        self, migrator: "SchemaMigrator"
+    ) -> None:
+        """Holdout flag on injected_memories for the injection A/B comparison.
+
+        holdout=1 rows were retrieved and judged like an injection but were not
+        placed into the context. Their utilization rate is the baseline that the
+        injected rate is compared against: the keyword judge alone cannot tell
+        "the memory helped" from "the answer was on the same topic".
+        """
+        if await self._table_exists("injected_memories"):
+            await self._add_column_if_missing(
+                "injected_memories", "holdout", "INTEGER NOT NULL", "0"
+            )

@@ -81,7 +81,9 @@ No pin created: <reason>
 ```
 
 When the task is complete, call `pin_complete(pin_id="<id>")` immediately.
-Do not leave an active pin before the final response. Use importance `4` for
+If the task is not finished this turn, leave the pin `in_progress` and say so.
+Never complete a pin for unfinished work. When a later session resumes that
+work, continue the same pin instead of creating a new one. Use importance `4` for
 important work and `5` for architecture-level work.
 
 ### Search Gate

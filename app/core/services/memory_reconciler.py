@@ -30,6 +30,7 @@ from ..schemas.reconciler import (
 from ..schemas.requests import normalize_anchored_path
 from .effective_read import EffectiveReadService
 from .quality_gate import reconciler_evidence_exclusion
+from .recall import fetch_enrichment_map
 
 logger = logging.getLogger(__name__)
 
@@ -48,8 +49,12 @@ METRIC_TREND_WINDOW_RUNS = 10
 DETECTION_LEASE_SECONDS = 3600
 JUDGE_REPAIR_RETRIES = 1
 LEASE_SECONDS = 120
-DETECTOR_VERSION = "candidate-v5"
-PROMPT_VERSION = "reconciler-v9"
+DETECTOR_VERSION = "candidate-v6"
+# Reference (KURE-v1) cosine scale; 0.70 on arctic-ko. In a 2026-12 prod sample
+# 0.62 grouped same-topic but distinct work; 0.70 pairwise kept 21/28 true groups
+# and split 18/20 false ones.
+GROUP_EMBEDDING_THRESHOLD = 0.78
+PROMPT_VERSION = "reconciler-v10"
 EVIDENCE_RETENTION_CONFIG_PREFIX = "reconciler.retain_evidence_content."
 
 
@@ -212,6 +217,7 @@ class MemoryReconcilerService:
         row: Any,
         provenance: Optional[dict] = None,
         relations: Optional[List[dict]] = None,
+        enrichment: Optional[dict] = None,
     ) -> dict:
         memory_id = str(row["id"])
         if relations is None:
@@ -258,6 +264,18 @@ class MemoryReconcilerService:
             ),
             "",
         )[:120]
+        content_source = "memory"
+        abstract = str((enrichment or {}).get("abstract") or "").strip()
+        if excluded_reason == "full_transcript" and abstract:
+            # The transcript never leaves the server; the enrich summary of it is
+            # the distilled fact the judge may read instead.
+            excluded_reason = None
+            content_source = "enrichment_abstract"
+            redacted_content = redact_secrets(abstract)[:MAX_EVIDENCE_CHARS]
+            content_truncated = False
+            title = redact_secrets(str((enrichment or {}).get("title") or "").strip())[
+                :120
+            ]
         if excluded_reason:
             redacted_content = ""
             title = ""
@@ -286,6 +304,7 @@ class MemoryReconcilerService:
             "content": redacted_content,
             "content_truncated": content_truncated,
             "content_excluded_reason": excluded_reason,
+            "content_source": content_source,
             "title": title,
             "content_hash": row["content_hash"],
             "metadata": _redact_evidence(metadata),
@@ -476,11 +495,15 @@ class MemoryReconcilerService:
         for relation in relation_rows:
             for memory_id in {relation["source_id"], relation["target_id"]}:
                 relations_by_id.setdefault(str(memory_id), []).append(dict(relation))
+        enrichment_by_id = await fetch_enrichment_map(
+            self.db, [row["id"] for row in rows]
+        )
         snapshots = [
             await self._snapshot_memory(
                 row,
                 provenance_by_memory.get(str(row["id"])),
                 relations_by_id.get(str(row["id"]), []),
+                enrichment_by_id.get(str(row["id"])),
             )
             for row in rows
         ]
@@ -501,7 +524,11 @@ class MemoryReconcilerService:
                 if magnitude and np.isfinite(magnitude):
                     vectors[str(row["id"])] = vector / magnitude
         scaler = getattr(self.embedding_service, "scaled_threshold", None)
-        embedding_threshold = scaler(0.7) if callable(scaler) else 0.7
+        embedding_threshold = (
+            scaler(GROUP_EMBEDDING_THRESHOLD)
+            if callable(scaler)
+            else GROUP_EMBEDDING_THRESHOLD
+        )
         groups = self._detect_groups(snapshots, vectors, embedding_threshold)
         async with self.db.transaction():
             current = await self.db.fetchone(
@@ -714,26 +741,42 @@ class MemoryReconcilerService:
                     days=MAX_TEMPORAL_WINDOW_DAYS
                 ):
                     continue
+
+                def pair_signals(member: dict) -> Tuple[bool, float, float, bool]:
+                    same_day = (
+                        str(snapshot["metadata"].get("created_at", ""))[:10]
+                        == str(member["metadata"].get("created_at", ""))[:10]
+                    )
+                    semantic = _similarity(snapshot["content"], member["content"])
+                    left = vectors.get(snapshot["memory_id"])
+                    right = vectors.get(member["memory_id"])
+                    embedding_similarity = (
+                        float(np.dot(left, right))
+                        if left is not None and right is not None
+                        else 0.0
+                    )
+                    same_anchor = bool(
+                        snapshot.get("anchors")
+                        and snapshot.get("anchors") == member.get("anchors")
+                    )
+                    return same_day, semantic, embedding_similarity, same_anchor
+
+                def pair_matches(signals: Tuple[bool, float, float, bool]) -> bool:
+                    same_day, semantic, embedding_similarity, same_anchor = signals
+                    return (
+                        (same_day and semantic >= threshold)
+                        or semantic >= 0.65
+                        or embedding_similarity >= embedding_threshold
+                        or same_anchor
+                    )
+
                 first = group[0]
-                same_day = (
-                    str(snapshot["metadata"].get("created_at", ""))[:10]
-                    == str(first["metadata"].get("created_at", ""))[:10]
-                )
-                semantic = _similarity(snapshot["content"], first["content"])
-                left = vectors.get(snapshot["memory_id"])
-                right = vectors.get(first["memory_id"])
-                embedding_similarity = (
-                    float(np.dot(left, right))
-                    if left is not None and right is not None
-                    else 0.0
+                same_day, semantic, embedding_similarity, same_anchor = pair_signals(
+                    first
                 )
                 same_source = snapshot["metadata"].get("source") == first[
                     "metadata"
                 ].get("source")
-                same_anchor = bool(
-                    snapshot.get("anchors")
-                    and snapshot.get("anchors") == first.get("anchors")
-                )
                 group_ids = {item["memory_id"] for item in group}
                 connected_relation = next(
                     (
@@ -760,12 +803,13 @@ class MemoryReconcilerService:
                     ),
                     None,
                 )
-                if (
-                    (same_day and semantic >= threshold)
-                    or semantic >= 0.65
-                    or embedding_similarity >= embedding_threshold
-                    or same_anchor
-                    or connected_relation
+                # Every member must match, not only the first: first-member
+                # matching chained same-topic but different tasks into one group.
+                if connected_relation or (
+                    pair_matches(
+                        (same_day, semantic, embedding_similarity, same_anchor)
+                    )
+                    and all(pair_matches(pair_signals(member)) for member in group[1:])
                 ):
                     if (
                         len(group) < MAX_GROUP_MEMORIES
@@ -889,9 +933,10 @@ class MemoryReconcilerService:
         )
         evidence = [json.loads(row["snapshot_json"]) for row in rows]
         for item in evidence:
-            excluded = item.get(
-                "content_excluded_reason"
-            ) or reconciler_evidence_exclusion(item.get("content", ""))
+            excluded = item.get("content_excluded_reason") or (
+                item.get("content_source") != "enrichment_abstract"
+                and reconciler_evidence_exclusion(item.get("content", ""))
+            )
             if excluded:
                 raise ReconcilerValidationError(
                     f"excluded evidence: {excluded}; use distilled project facts"
@@ -910,7 +955,11 @@ class MemoryReconcilerService:
                         "canonical input hash changed before evidence reconstruction"
                     )
                 reconstructed = await self._snapshot_memory(
-                    source, item.get("provenance")
+                    source,
+                    item.get("provenance"),
+                    enrichment=(
+                        await fetch_enrichment_map(self.db, [item["memory_id"]])
+                    ).get(str(item["memory_id"])),
                 )
                 if reconstructed.get("content_excluded_reason"):
                     raise ReconcilerValidationError(
@@ -920,7 +969,7 @@ class MemoryReconcilerService:
                     raise ReconcilerValidationError(
                         "canonical input hash changed during evidence reconstruction"
                     )
-                for field in ("content", "title", "anchors"):
+                for field in ("content", "content_source", "title", "anchors"):
                     item[field] = reconstructed[field]
         if any(item.get("content_truncated") for item in evidence):
             raise ReconcilerValidationError(

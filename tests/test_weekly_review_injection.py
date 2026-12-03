@@ -48,27 +48,39 @@ def _now():
     return datetime.now(timezone.utc).isoformat()
 
 
-async def _insert_injected(db, *, utilized, method, project="mem-mesh"):
+async def _insert_injected(
+    db,
+    *,
+    utilized,
+    method,
+    project="mem-mesh",
+    via="session_start",
+    holdout=0,
+    session="sess",
+    memory_id=None,
+    turn=0,
+):
     now = _now()
     await db.execute(
         """
         INSERT INTO injected_memories (
             id, project_id, ide_session_id, memory_id, turn_index, position,
-            injected_via, created_at, utilized, judge_method, judged_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            injected_via, created_at, utilized, judge_method, judged_at, holdout
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             str(uuid4()),
             project,
-            "sess",
-            str(uuid4()),
+            session,
+            memory_id or str(uuid4()),
+            turn,
             0,
-            0,
-            "session_start",
+            via,
             now,
             utilized,
             method,
             now if utilized is not None else None,
+            holdout,
         ),
     )
     db.connection.commit()
@@ -107,6 +119,93 @@ async def test_weekly_review_injection_stats():
         assert stats["utilized"] == 2
         assert stats["hit_rate"] == round(2 / 3, 4)
         assert stats["by_method"] == {"id_ref": 1, "keyword": 1, "none": 1}
+
+
+@pytest.mark.asyncio
+async def test_weekly_review_injection_stats_exclude_holdout_rows():
+    """Held-out rows were never injected, so the injection hit rate ignores them."""
+    async with _temp_db() as db:
+        await _insert_injected(db, utilized=1, method="keyword")
+        await _insert_injected(
+            db, utilized=1, method="keyword", via="user_prompt_submit", holdout=1
+        )
+
+        stats = (await _handlers(db).weekly_review("mem-mesh"))["summary"][
+            "injection_stats"
+        ]
+        assert stats["injected"] == 1
+        assert stats["by_method"] == {"keyword": 1}
+
+
+@pytest.mark.asyncio
+async def test_weekly_review_injection_ab_arms_and_contamination():
+    """Both arms count user_prompt_submit rows only, and a held-out memory that
+    was already injected earlier in the session is not a baseline."""
+    async with _temp_db() as db:
+        ups = "user_prompt_submit"
+        await _insert_injected(db, utilized=1, method="keyword", via=ups)
+        await _insert_injected(db, utilized=0, method="none", via=ups)
+        # session_start rows have no holdout arm and stay out of the comparison.
+        await _insert_injected(db, utilized=1, method="keyword")
+        await _insert_injected(db, utilized=0, method="none", via=ups, holdout=1)
+        # Contaminated: mem-seen was injected at turn 1, then held out at turn 4.
+        await _insert_injected(
+            db, utilized=1, method="keyword", via=ups, memory_id="mem-seen", turn=1
+        )
+        await _insert_injected(
+            db,
+            utilized=1,
+            method="keyword",
+            via=ups,
+            holdout=1,
+            memory_id="mem-seen",
+            turn=4,
+        )
+
+        ab = (await _handlers(db).weekly_review("mem-mesh"))["summary"]["injection_ab"]
+
+        # Three injected rows over two turns (0 and 1) of the one session.
+        assert ab["injected"] == {
+            "turns": 2,
+            "judged": 3,
+            "utilized": 2,
+            "hit_rate": 0.6667,
+        }
+        assert ab["holdout"] == {
+            "turns": 1,
+            "judged": 1,
+            "utilized": 0,
+            "hit_rate": 0.0,
+        }
+        assert ab["lift"] is None
+
+
+@pytest.mark.asyncio
+async def test_weekly_review_injection_ab_reports_lift_at_min_sample():
+    from app.mcp_common.tools import _INJECTION_AB_MIN_TURNS as n
+
+    async with _temp_db() as db:
+        ups = "user_prompt_submit"
+        for i in range(n):
+            await _insert_injected(
+                db, utilized=1 if i % 2 else 0, method="x", via=ups, turn=i
+            )
+            await _insert_injected(
+                db,
+                utilized=1 if i % 5 == 0 else 0,
+                method="x",
+                via=ups,
+                holdout=1,
+                turn=i,
+            )
+
+        ab = (await _handlers(db).weekly_review("mem-mesh"))["summary"]["injection_ab"]
+
+        assert ab["injected"]["turns"] == n
+        assert ab["holdout"]["turns"] == n
+        assert ab["lift"] == round(
+            ab["injected"]["hit_rate"] - ab["holdout"]["hit_rate"], 4
+        )
 
 
 @pytest.mark.asyncio

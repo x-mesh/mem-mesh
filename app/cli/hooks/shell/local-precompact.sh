@@ -98,7 +98,7 @@ try:
         db = Database()
         await db.initialize()
         svc = SessionService(db)
-        await svc.end_session_by_project(project_dir, summary='Auto-ended by PreCompact hook')
+        await svc.end_session_by_project(project_dir)
 
     asyncio.run(end_session())
 except Exception:

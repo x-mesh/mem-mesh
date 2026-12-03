@@ -41,15 +41,15 @@ SESSION_END_API_CALL = EvalScenario(
 )
 
 # ---------------------------------------------------------------------------
-# Scenario: PreCompact hook calls session_end with auto-ended summary
+# Scenario: PreCompact hook ends the session with the server-built summary
 # ---------------------------------------------------------------------------
 
 PRECOMPACT_AUTO_ENDED = EvalScenario(
     id="hook_events_02",
-    name="PreCompact hook auto-ended summary",
+    name="PreCompact hook server-built summary",
     description=(
-        "PreCompact 훅이 session_end API를 "
-        "'Auto-ended by PreCompact hook' 요약으로 호출하는지 검증"
+        "PreCompact 훅이 요약 없이 session_end API를 호출해 "
+        "서버가 미완료 pin을 담은 요약을 만드는지 검증"
     ),
     tier=EvalTier.DETERMINISTIC,
     tags=["hook", "precompact", "summary"],
@@ -57,7 +57,7 @@ PRECOMPACT_AUTO_ENDED = EvalScenario(
     conversation=[
         ConversationMessage(
             role="user",
-            content="PreCompact hook auto-ended summary를 검증합니다.",
+            content="PreCompact hook 서버 요약을 검증합니다.",
         ),
     ],
     expected_action=ExpectedAction.SKIP,
