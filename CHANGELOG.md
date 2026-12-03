@@ -5,6 +5,23 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- 메모리 주입 holdout을 추가했다. `MEM_MESH_INJECTION_HOLDOUT_RATE`(기본 `0`)로 정한 비율의 턴은 검색과 기록만 하고 주입하지 않는다. `weekly_review`의 `injection_ab`가 주입한 턴과 holdout 턴의 활용률을 비교한다. (schema v21, `injected_memories.holdout`)
+
+### Changed
+
+- 미완료 작업의 pin은 완료하지 않고 `in_progress`로 둔다. 훅 규칙 버전이 32로 바뀌므로 `mem-mesh hooks sync-project`로 규칙을 갱신해야 한다.
+- PreCompact 훅의 세션 요약을 서버가 미완료 pin을 담아 만든다.
+- 세션 시작 선별에서 enrich가 `task`/`note`로 판정한 메모리를 제외하고, 주입 줄의 라벨은 enrich 분류로 표시한다.
+- Reconciler는 대화 전문 메모리를 enrich abstract로 판정하고, merge는 같은 사실·결정·사건일 때만 제안한다. 묶음은 모든 구성원이 서로 일치해야 하며 임베딩 임계값을 0.70(arctic 기준)으로 올렸다. (`reconciler-v10`, `candidate-v6`)
+
+### Fixed
+
+- 이번 턴에 MCP로 저장한 메모리를 답변이 인용하면 Stop 훅이 같은 내용을 다시 자동 저장하지 않는다.
+
 ## [1.40.1] - 2026-10-21
 
 ### Changed
