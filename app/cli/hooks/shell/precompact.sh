@@ -96,7 +96,7 @@ fi
 
 # ── End session via API ──
 END_META=$(curl -s -o /dev/null --max-time 5 -w '%{http_code} %{time_total}' \
-  -X POST "${API_URL}/api/work/sessions/end-by-project/${PROJECT_DIR}?summary=Auto-ended%20by%20PreCompact%20hook" \
+  -X POST "${API_URL}/api/work/sessions/end-by-project/${PROJECT_DIR}" \
   ${AUTH[@]+"${AUTH[@]}"} \
   2>/dev/null) || true
 END_CODE="${END_META%% *}"
