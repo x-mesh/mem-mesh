@@ -244,6 +244,7 @@ pin_add(content, project_id)  →  작업 수행  →  pin_complete(pin_id, prom
 | `MEM_MESH_EMBEDDING_DIM` | 벡터 차원 | `384` |
 | `MEM_MESH_SERVER_PORT` | 웹 서버 포트 | `8000` |
 | `MEM_MESH_SEARCH_THRESHOLD` | 검색 임계값 | `0.5` |
+| `MEM_MESH_INJECTION_HOLDOUT_RATE` | 메모리를 검색하되 주입하지 않는 프롬프트 턴의 비율. `weekly_review`의 `injection_ab`가 이 턴과 주입한 턴을 비교한다 | `0` |
 | `MEM_MESH_USE_UNIFIED_SEARCH` | 통합 검색 활성화 | `true` |
 | `MEM_MESH_ENABLE_KOREAN_OPTIMIZATION` | 한국어 최적화 | `true` |
 | `MCP_LOG_LEVEL` | MCP 로그 레벨 | `INFO` |

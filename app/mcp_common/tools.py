@@ -24,6 +24,10 @@ logger = get_logger("mcp-tools")
 # Batch drill-down cap: keeps a single context(ids=[...]) call inside a sane
 # token/latency budget (10 full memories ≈ the practical injection ceiling).
 _CONTEXT_BATCH_MAX_IDS = 10
+# Below this many judged turns per arm the injected-vs-holdout difference is
+# noise, so weekly_review reports the counts but no lift. Turns, not rows:
+# holdout is drawn per turn and one turn injects up to three memories.
+_INJECTION_AB_MIN_TURNS = 30
 
 
 class MCPToolHandlers:
@@ -1657,6 +1661,66 @@ class MCPToolHandlers:
 
     # ===== Weekly Review Tool =====
 
+    async def _injection_ab(
+        self, db: "Database", project_id: str, cutoff: str
+    ) -> Dict[str, Any]:
+        """Compare the judge's hit rate on injected turns against held-out turns.
+
+        Only user_prompt_submit rows have a holdout arm, so both arms come from
+        that injection point. A held-out memory that was already injected earlier
+        in the same session is dropped: the model saw it, so it is no baseline.
+        """
+        arms: Dict[str, Dict[str, Any]] = {
+            name: {"turns": 0, "judged": 0, "utilized": 0, "hit_rate": 0.0}
+            for name in ("injected", "holdout")
+        }
+        result: Dict[str, Any] = {
+            **arms,
+            "lift": None,
+            "min_turns": _INJECTION_AB_MIN_TURNS,
+        }
+        try:
+            rows = await db.fetchall(
+                """
+                SELECT i.holdout AS holdout,
+                       COUNT(DISTINCT i.ide_session_id || ':' || i.turn_index)
+                           AS turns,
+                       COUNT(*) AS judged,
+                       SUM(CASE WHEN i.utilized = 1 THEN 1 ELSE 0 END) AS utilized
+                FROM injected_memories i
+                WHERE i.project_id = ? AND i.created_at >= ?
+                AND i.injected_via = 'user_prompt_submit'
+                AND i.utilized IS NOT NULL
+                AND NOT (
+                    i.holdout = 1 AND EXISTS (
+                        SELECT 1 FROM injected_memories t
+                        WHERE t.ide_session_id = i.ide_session_id
+                        AND t.memory_id = i.memory_id
+                        AND t.holdout = 0
+                        AND t.turn_index <= i.turn_index
+                    )
+                )
+                GROUP BY i.holdout
+                """,
+                (project_id, cutoff),
+            )
+        except Exception as e:
+            logger.warning("injection A/B lookup failed", error=str(e))
+            return result
+        for row in rows:
+            judged = row["judged"] or 0
+            utilized = row["utilized"] or 0
+            result["holdout" if row["holdout"] else "injected"] = {
+                "turns": row["turns"] or 0,
+                "judged": judged,
+                "utilized": utilized,
+                "hit_rate": round(utilized / judged, 4) if judged else 0.0,
+            }
+        injected, holdout = result["injected"], result["holdout"]
+        if min(injected["turns"], holdout["turns"]) >= _INJECTION_AB_MIN_TURNS:
+            result["lift"] = round(injected["hit_rate"] - holdout["hit_rate"], 4)
+        return result
+
     async def weekly_review(self, project_id: str, days: int = 7) -> Dict[str, Any]:
         """
         주간/기간별 회고 리포트 생성.
@@ -1769,7 +1833,7 @@ class MCPToolHandlers:
                             AS judged,
                         SUM(CASE WHEN utilized = 1 THEN 1 ELSE 0 END) AS utilized
                     FROM injected_memories
-                    WHERE project_id = ? AND created_at >= ?
+                    WHERE project_id = ? AND created_at >= ? AND holdout = 0
                     """,
                     (project_id, cutoff),
                 )
@@ -1777,7 +1841,7 @@ class MCPToolHandlers:
                     """
                     SELECT judge_method, COUNT(*) AS c
                     FROM injected_memories
-                    WHERE project_id = ? AND created_at >= ?
+                    WHERE project_id = ? AND created_at >= ? AND holdout = 0
                     AND judge_method IS NOT NULL
                     GROUP BY judge_method
                     """,
@@ -1795,6 +1859,8 @@ class MCPToolHandlers:
                 }
             except Exception as e:
                 logger.warning("injection stats lookup failed", error=str(e))
+
+            injection_ab = await self._injection_ab(db, project_id, cutoff)
 
             # 5. 통계 집계
             total_memories = await db.fetchone(
@@ -1859,6 +1925,7 @@ class MCPToolHandlers:
                     "sessions_count": len(recent_sessions),
                     "zero_result_searches": len(zero_result_queries),
                     "injection_stats": injection_stats,
+                    "injection_ab": injection_ab,
                     "enrichment_coverage": enrichment_coverage,
                 },
                 "incomplete_pins": [

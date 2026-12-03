@@ -306,6 +306,7 @@ Seven relation types: `related` | `parent` | `child` | `supersedes` | `reference
 | `MEM_MESH_EMBEDDING_DIM` | Vector dimensions | `1024` |
 | `MEM_MESH_SERVER_PORT` | Web server port | `8000` |
 | `MEM_MESH_SEARCH_THRESHOLD` | Minimum similarity score | `0.5` |
+| `MEM_MESH_INJECTION_HOLDOUT_RATE` | Share of prompt turns that retrieve memories but do not inject them. `weekly_review` compares these turns with injected turns in `injection_ab`. | `0` |
 | `MEM_MESH_USE_UNIFIED_SEARCH` | Enable hybrid search | `true` |
 | `MEM_MESH_ENABLE_KOREAN_OPTIMIZATION` | Korean n-gram FTS | `true` |
 | `MEM_MESH_LOG_LEVEL` | Server log level | `INFO` |

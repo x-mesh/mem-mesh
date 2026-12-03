@@ -45,7 +45,7 @@ from app.core.schemas.hooks import (
     UserPromptSubmitPayload,
 )
 from app.core.schemas.requests import normalize_project_id
-from app.core.services.hook import WRITE_TOOLS, HookService
+from app.core.services.hook import WRITE_TOOLS, HookService, injection_holdout
 from app.core.services.pin import PinService
 from app.core.services.session import SessionService
 
@@ -750,13 +750,26 @@ async def user_prompt_submit(
                         getattr(search_service, "db", None), relevant[:limit]
                     )
                     if injected:
-                        bullets = await render_memory_lines(
-                            getattr(search_service, "db", None), injected
+                        # A/B baseline: a held-out turn is searched and recorded
+                        # but its memories stay out of the context. Off (0) by
+                        # default; MEM_MESH_INJECTION_HOLDOUT_RATE turns it on.
+                        holdout = injection_holdout(
+                            ide_session_id or "",
+                            turn_index or 0,
+                            float(os.getenv("MEM_MESH_INJECTION_HOLDOUT_RATE", "0")),
                         )
-                        lines = ["## Related Memories (auto-retrieved)", "", *bullets]
-                        parts.append("\n".join(lines))
+                        if not holdout:
+                            bullets = await render_memory_lines(
+                                getattr(search_service, "db", None), injected
+                            )
+                            lines = [
+                                "## Related Memories (auto-retrieved)",
+                                "",
+                                *bullets,
+                            ]
+                            parts.append("\n".join(lines))
                         # Record only the threshold-passing, limit-capped,
-                        # non-stale set actually placed into the context (t8).
+                        # non-stale set (t8), flagged when it was held out.
                         if ide_session_id:
                             await hook_service.record_injected(
                                 project_id=project_id,
@@ -764,6 +777,7 @@ async def user_prompt_submit(
                                 memory_ids=[getattr(r, "id", None) for r in injected],
                                 turn_index=turn_index or 0,
                                 injected_via="user_prompt_submit",
+                                holdout=holdout,
                             )
             except Exception as e:  # noqa: BLE001
                 logger.warning(f"hook memory search failed: {e}")
@@ -1126,6 +1140,12 @@ async def stop(
     category = match_category(message, os.getenv("MEM_MESH_HOOK_EXTRA_KEYWORDS", ""))
     if category not in _SAVE_CATEGORIES:
         return _ok(f"stop: skip (no keyword match: {category})")
+
+    try:
+        if await hook_service.reports_own_save(ide_session_id, project_id, message):
+            return _ok("stop: skip (reports a memory saved via MCP this turn)")
+    except Exception as e:  # noqa: BLE001 — a hook must never raise into the caller
+        logger.warning(f"this-turn MCP save check failed: {e}")
 
     # Pair the question from the event stream. A noise-only question (task
     # notification / tool-use envelope) is dropped so it doesn't pollute the
