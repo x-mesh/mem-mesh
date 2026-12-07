@@ -40,7 +40,14 @@ mem_mesh_project_id() {
     fi
   fi
 
-  _mm_base="$(basename "$_mm_root" 2>/dev/null || true)"
+  # A linked worktree's toplevel is named after its branch; the shared .git
+  # directory names the repository the worktree belongs to.
+  _mm_base=""
+  _mm_common="$(_mm_git "$_mm_start" rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)"
+  case "$_mm_common" in
+    */.git) _mm_base="$(basename "${_mm_common%/.git}" 2>/dev/null || true)" ;;
+  esac
+  [ -n "$_mm_base" ] || _mm_base="$(basename "$_mm_root" 2>/dev/null || true)"
   if [ -n "$_mm_base" ]; then
     printf '%s\n' "$_mm_base"
   else

@@ -408,6 +408,39 @@ def test_session_start_uses_git_config_project_id(
     assert state["last_payload"]["project_id"] == "canonical-project"
 
 
+def test_session_start_in_linked_worktree_uses_repo_name(
+    tmp_path: Path, hook_api_server
+) -> None:
+    if shutil.which("git") is None:
+        pytest.skip("git not installed")
+
+    state, url = hook_api_server
+    state["response"] = {}
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+    subprocess.run(
+        ["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q"]
+        + ["--allow-empty", "-m", "init"],
+        cwd=repo,
+        check=True,
+    )
+    worktree = tmp_path / "wt" / "fix-branch"
+    subprocess.run(
+        ["git", "worktree", "add", "-q", "-b", "fix/branch", str(worktree)],
+        cwd=repo,
+        check=True,
+    )
+    script = _render_and_write(
+        tmp_path, SESSION_START_HOOK_TEMPLATE, project_id="test-project"
+    )
+
+    result = _run_hook(script, {}, api_url=url, cwd=worktree)
+
+    assert result.returncode == 0
+    assert state["last_payload"]["project_id"] == "repo"
+
+
 def test_cursor_session_start_uses_workspace_project_id(
     tmp_path: Path, hook_api_server
 ) -> None:

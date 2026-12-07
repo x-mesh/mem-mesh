@@ -269,19 +269,40 @@ def _normalize_project_id(name: str) -> str:
     return normalize_project_id((name or "").strip() or None, strict=False) or "unknown"
 
 
+# Worktree layouts whose directory name is a branch, not the repo:
+#   git-kit      ~/.gk/worktree/<repo>/<branch...>
+#   Claude Code  <repo>/.claude/worktrees/<name>
+# Without this a worktree's memories land in a project named after the branch
+# and never surface in the repo's own sessions.
+_GK_WORKTREE_MARKER = (".gk", "worktree")
+_CLAUDE_WORKTREE_MARKER = (".claude", "worktrees")
+
+
+def _worktree_repo_name(cwd: str) -> Optional[str]:
+    parts = [p for p in re.split(r"[\\/]+", cwd) if p]
+    for i in range(len(parts) - 1):
+        pair = (parts[i], parts[i + 1])
+        if pair == _CLAUDE_WORKTREE_MARKER and i > 0 and len(parts) > i + 2:
+            return parts[i - 1]
+        if pair == _GK_WORKTREE_MARKER and len(parts) > i + 3:
+            return parts[i + 2]
+    return None
+
+
 def _project_id(cwd: Optional[str], explicit: Optional[str]) -> str:
     """Resolve the project id from an explicit value or the cwd basename.
 
     HTTP hooks cannot run ``git rev-parse`` client-side, so the cwd basename
     is the fallback. For repos checked out at their own directory name (the
-    common case) this matches the shell hooks' ``git toplevel`` basename. The
-    result is normalized so worktree / casing / separator variants of the same
-    repo share one id.
+    common case) this matches the shell hooks' repository basename. A cwd inside
+    a known worktree layout resolves to the repo it belongs to. The result is
+    normalized so worktree / casing / separator variants of the same repo share
+    one id.
     """
     if explicit:
         return _normalize_project_id(explicit)
     if cwd:
-        name = Path(cwd).name
+        name = _worktree_repo_name(cwd) or Path(cwd).name
         if name:
             return _normalize_project_id(name)
     return "unknown"

@@ -46,6 +46,32 @@ def test_init_defaults_to_git_root_basename(
     assert f"Stored: git config {GIT_CONFIG_KEY}" in out
 
 
+def _add_linked_worktree(repo: Path, worktree: Path) -> None:
+    _git(
+        ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q"]
+        + ["--allow-empty", "-m", "init"],
+        repo,
+    )
+    worktree.parent.mkdir(parents=True, exist_ok=True)
+    _git(["worktree", "add", "-q", "-b", "fix/x", str(worktree)], repo)
+
+
+def test_resolved_identity_in_linked_worktree_uses_repo_name(
+    tmp_path: Path, monkeypatch
+) -> None:
+    monkeypatch.delenv("MEM_MESH_PROJECT_ID", raising=False)
+    repo = tmp_path / "MyProject"
+    _init_repo(repo)
+    worktree = tmp_path / ".gk" / "worktree" / "MyProject" / "fix" / "x"
+    _add_linked_worktree(repo, worktree)
+    monkeypatch.chdir(worktree)
+
+    identity = resolved_project_identity()
+
+    assert identity.project_id == "my-project"
+    assert identity.source == "fallback"
+
+
 def test_init_from_cwd_overrides_existing_git_config(
     tmp_path: Path, monkeypatch
 ) -> None:

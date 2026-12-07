@@ -48,7 +48,14 @@ mem_mesh_project_id() {
     fi
   fi
 
-  _mm_base="$(basename "$_mm_root" 2>/dev/null || true)"
+  # A linked worktree's toplevel is named after its branch; the shared .git
+  # directory names the repository the worktree belongs to.
+  _mm_base=""
+  _mm_common="$(_mm_git "$_mm_start" rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)"
+  case "$_mm_common" in
+    */.git) _mm_base="$(basename "${_mm_common%/.git}" 2>/dev/null || true)" ;;
+  esac
+  [ -n "$_mm_base" ] || _mm_base="$(basename "$_mm_root" 2>/dev/null || true)"
   if [ -n "$_mm_base" ]; then
     printf '%s\n' "$_mm_base"
   else
@@ -143,6 +150,20 @@ def _git_root() -> Optional[Path]:
     return Path(root).resolve() if root else None
 
 
+def _repo_dir_name(root: Optional[Path]) -> str:
+    """Name of the repository directory, resolving a linked worktree to its repo.
+
+    A linked worktree's toplevel is named after its branch; the shared .git
+    directory names the repository it belongs to.
+    """
+    common = _run_git(["rev-parse", "--path-format=absolute", "--git-common-dir"])
+    if common:
+        common_path = Path(common)
+        if common_path.name == ".git":
+            return common_path.parent.name
+    return root.name if root else Path.cwd().name
+
+
 def _existing_git_project_id() -> Optional[str]:
     value = _run_git(["config", "--local", "--get", GIT_CONFIG_KEY])
     return value or None
@@ -179,7 +200,7 @@ def default_project_identity(*, from_cwd: bool = False) -> ProjectIdentity:
         if existing_file:
             return ProjectIdentity(_normalize_candidate(existing_file), "project file")
 
-    base = Path.cwd().name if from_cwd else (root.name if root else Path.cwd().name)
+    base = Path.cwd().name if from_cwd else _repo_dir_name(root)
     return ProjectIdentity(
         _normalize_candidate(base), "cwd" if from_cwd else "git root"
     )
@@ -200,7 +221,7 @@ def resolved_project_identity() -> ProjectIdentity:
     if existing_file:
         return ProjectIdentity(_normalize_candidate(existing_file), "project file")
 
-    base = root.name if root else Path.cwd().name
+    base = _repo_dir_name(root)
     return ProjectIdentity(_normalize_candidate(base), "fallback")
 
 
