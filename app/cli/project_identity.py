@@ -54,6 +54,12 @@ mem_mesh_project_id() {
   _mm_common="$(_mm_git "$_mm_start" rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)"
   case "$_mm_common" in
     */.git) _mm_base="$(basename "${_mm_common%/.git}" 2>/dev/null || true)" ;;
+    ?*)
+      # Submodule: the common dir is .git/modules/<name>; its core.worktree
+      # points at the submodule's own working tree.
+      _mm_cw="$(git config --file "$_mm_common/config" --get core.worktree 2>/dev/null || true)"
+      [ -z "$_mm_cw" ] || _mm_base="$(basename "$_mm_cw" 2>/dev/null || true)"
+      ;;
   esac
   [ -n "$_mm_base" ] || _mm_base="$(basename "$_mm_root" 2>/dev/null || true)"
   if [ -n "$_mm_base" ]; then
@@ -161,6 +167,12 @@ def _repo_dir_name(root: Optional[Path]) -> str:
         common_path = Path(common)
         if common_path.name == ".git":
             return common_path.parent.name
+        # Submodule: core.worktree in the common dir points at its own work tree.
+        main_tree = _run_git(
+            ["config", "--file", str(common_path / "config"), "--get", "core.worktree"]
+        )
+        if main_tree and Path(main_tree).name:
+            return Path(main_tree).name
     return root.name if root else Path.cwd().name
 
 

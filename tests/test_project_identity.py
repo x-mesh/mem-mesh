@@ -167,3 +167,34 @@ def test_resolved_project_identity_prefers_env(tmp_path: Path, monkeypatch) -> N
 
     assert identity.project_id == "env-project"
     assert identity.source == "env"
+
+
+def _make_submodule_linked_worktree(tmp_path: Path) -> Path:
+    sub = tmp_path / "subsrc"
+    _init_repo(sub)
+    _git(
+        ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q"]
+        + ["--allow-empty", "-m", "init"],
+        sub,
+    )
+    parent = tmp_path / "super"
+    _init_repo(parent)
+    _git(
+        ["-c", "protocol.file.allow=always", "submodule", "add", "-q"]
+        + [str(sub), "MySub"],
+        parent,
+    )
+    worktree = tmp_path / "wt" / "fix-branch"
+    worktree.parent.mkdir()
+    _git(["worktree", "add", "-q", "-b", "fix/x", str(worktree)], parent / "MySub")
+    return worktree
+
+
+def test_resolved_identity_in_submodule_linked_worktree_uses_submodule_name(
+    tmp_path: Path, monkeypatch
+) -> None:
+    monkeypatch.delenv("MEM_MESH_PROJECT_ID", raising=False)
+    worktree = _make_submodule_linked_worktree(tmp_path)
+    monkeypatch.chdir(worktree)
+
+    assert resolved_project_identity().project_id == "my-sub"
