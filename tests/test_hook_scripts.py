@@ -408,6 +408,39 @@ def test_session_start_uses_git_config_project_id(
     assert state["last_payload"]["project_id"] == "canonical-project"
 
 
+def test_session_start_in_linked_worktree_uses_repo_name(
+    tmp_path: Path, hook_api_server
+) -> None:
+    if shutil.which("git") is None:
+        pytest.skip("git not installed")
+
+    state, url = hook_api_server
+    state["response"] = {}
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+    subprocess.run(
+        ["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q"]
+        + ["--allow-empty", "-m", "init"],
+        cwd=repo,
+        check=True,
+    )
+    worktree = tmp_path / "wt" / "fix-branch"
+    subprocess.run(
+        ["git", "worktree", "add", "-q", "-b", "fix/branch", str(worktree)],
+        cwd=repo,
+        check=True,
+    )
+    script = _render_and_write(
+        tmp_path, SESSION_START_HOOK_TEMPLATE, project_id="test-project"
+    )
+
+    result = _run_hook(script, {}, api_url=url, cwd=worktree)
+
+    assert result.returncode == 0
+    assert state["last_payload"]["project_id"] == "repo"
+
+
 def test_cursor_session_start_uses_workspace_project_id(
     tmp_path: Path, hook_api_server
 ) -> None:
@@ -1297,3 +1330,46 @@ def test_task_completed_empty_subject_exits(tmp_path: Path) -> None:
     )
     result = _run_hook(script, {})
     assert result.returncode == 0
+
+
+def test_session_start_in_submodule_linked_worktree_uses_submodule_name(
+    tmp_path: Path, hook_api_server
+) -> None:
+    if shutil.which("git") is None:
+        pytest.skip("git not installed")
+
+    state, url = hook_api_server
+    state["response"] = {}
+    ident = ["-c", "user.name=t", "-c", "user.email=t@t"]
+    sub = tmp_path / "subsrc"
+    sub.mkdir()
+    subprocess.run(["git", "init", "-q"], cwd=sub, check=True)
+    subprocess.run(
+        ["git", *ident, "commit", "-q", "--allow-empty", "-m", "init"],
+        cwd=sub,
+        check=True,
+    )
+    parent = tmp_path / "super"
+    parent.mkdir()
+    subprocess.run(["git", "init", "-q"], cwd=parent, check=True)
+    subprocess.run(
+        ["git", *ident, "-c", "protocol.file.allow=always"]
+        + ["submodule", "add", "-q", str(sub), "MySub"],
+        cwd=parent,
+        check=True,
+    )
+    worktree = tmp_path / "wt" / "fix-branch"
+    worktree.parent.mkdir()
+    subprocess.run(
+        ["git", "worktree", "add", "-q", "-b", "fix/branch", str(worktree)],
+        cwd=parent / "MySub",
+        check=True,
+    )
+    script = _render_and_write(
+        tmp_path, SESSION_START_HOOK_TEMPLATE, project_id="test-project"
+    )
+
+    result = _run_hook(script, {}, api_url=url, cwd=worktree)
+
+    assert result.returncode == 0
+    assert state["last_payload"]["project_id"] == "MySub"

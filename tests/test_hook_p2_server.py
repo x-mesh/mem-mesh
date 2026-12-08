@@ -73,6 +73,25 @@ def test_http_project_id_from_worktree_path():
     )
 
 
+@pytest.mark.parametrize(
+    "cwd, expected",
+    [
+        ("/Users/dev/.gk/worktree/term-mesh/fix/relay-viewer-pty-size", "term-mesh"),
+        ("/Users/dev/.gk/worktree/headroom/3d-rack", "headroom"),
+        ("/Users/dev/.gk/worktree/edc/feat/x/src", "edc"),
+        ("/Users/dev/work/mem-mesh/.claude/worktrees/full-review-fixes", "mem-mesh"),
+        ("/Users/dev/work/mem-mesh/.claude/worktrees/review/app", "mem-mesh"),
+        ("C:\\Users\\dev\\.gk\\worktree\\MyProject\\feat\\x", "my-project"),
+        # A directory directly under ~/.gk/worktree has no repo segment to use.
+        ("/Users/dev/.gk/worktree/stale-reply", "stale-reply"),
+        ("/Users/dev/work/mem-mesh/.claude/worktrees", "worktrees"),
+        ("/Users/dev/work/mem-mesh", "mem-mesh"),
+    ],
+)
+def test_http_project_id_from_worktree_layouts(cwd, expected):
+    assert http_hooks._project_id(cwd=cwd, explicit=None) == expected
+
+
 def test_strict_mode_raises_on_invalid():
     with pytest.raises(ValueError):
         normalize_project_id("", strict=True)
