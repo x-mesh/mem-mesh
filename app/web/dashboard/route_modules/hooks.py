@@ -470,6 +470,15 @@ async def _save_memory(
         return False
 
 
+def _save_reminder_due(since: int, interval: int) -> bool:
+    """Whether this turn carries the "N turns without a save" reminder.
+
+    It fires on every ``interval``-th turn without a save. Firing on every turn
+    past the first threshold repeated the same line until the next save.
+    """
+    return interval > 0 and since > 0 and since % interval == 0
+
+
 # ───────────────────────── SessionStart ──────────────────────────
 
 
@@ -606,8 +615,9 @@ async def session_start(
         continuation_block = (
             "\n### [IMPORTANT] Context Continuation Detected\n"
             "This session was compacted and resumed. Previous context may be lost.\n"
-            f'**You MUST call `session_resume(project_id="{project_id}", '
-            'expand="smart")` immediately** to restore mem-mesh context.\n'
+            "This hook already restored the mem-mesh session context shown here. "
+            "If the earlier context held decisions, bugs, or design changes that "
+            "were not saved, save them with `add` before continuing.\n"
         )
 
     # Team hub digest (best-effort, local read only — no network at session
@@ -823,7 +833,7 @@ async def user_prompt_submit(
         try:
             interval = int(os.getenv("MEM_MESH_SAVE_REMINDER_TURNS", "5"))
             since = await hook_service.turns_since_save(ide_session_id)
-            if since >= interval:
+            if _save_reminder_due(since, interval):
                 parts.append(
                     f"mem-mesh에 {since}턴 동안 저장하지 않았습니다. 중요한 결정/"
                     "버그 수정/설계 변경이 있었다면 mcp__mem-mesh__add로 저장하세요."

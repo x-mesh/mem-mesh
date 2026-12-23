@@ -35,7 +35,12 @@ except Exception as e:
     print(json.dumps({'error': str(e)}))
 " 2>/dev/null) || RESUME_OUTPUT='{"error": "mem-mesh not available"}'
 
-RULES_TEXT="__RULES_TEXT__"
+# A quoted heredoc: the rules text holds backticks and "<...>", which a
+# double-quoted string runs as commands and aborts the hook under set -e.
+RULES_TEXT=$(cat <<'MEM_MESH_RULES_TEXT'
+__RULES_TEXT__
+MEM_MESH_RULES_TEXT
+)
 
 CONTEXT="## mem-mesh Memory Integration (Auto-loaded)
 

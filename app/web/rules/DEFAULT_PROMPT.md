@@ -68,16 +68,11 @@ When creating a pin, call:
 pin_add(content="<one-line task summary>", project_id="<project_id>", importance=3, tags=[...])
 ```
 
-Then state exactly one marker in the response:
+When you create a pin, state this marker in the response. Add no marker when
+you create none.
 
 ```text
 Pin created: <id>
-```
-
-or
-
-```text
-No pin created: <reason>
 ```
 
 When the task is complete, call `pin_complete(pin_id="<id>")` immediately.

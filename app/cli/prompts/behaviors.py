@@ -19,7 +19,7 @@ from typing import List
 # compute_content_hash().
 # ---------------------------------------------------------------------------
 
-PROMPT_VERSION: int = 32
+PROMPT_VERSION: int = 33
 
 
 # ---------------------------------------------------------------------------
@@ -104,9 +104,9 @@ CORE_RULES: List[Rule] = [
             'turn, immediately call pin_add(content, project_id="{project_id}", '
             "importance=3). For simple questions, explanations, lookups, "
             "read-only analysis, or basic checks, do not create a pin. Do not "
-            "reuse an unrelated in_progress pin. State exactly one of "
-            "`Pin created: <id>` or `No pin created: <reason>`. When the work is "
-            "done, call pin_complete immediately. If it is not finished this "
+            "reuse an unrelated in_progress pin. When you create a pin, state "
+            "`Pin created: <id>` in the response; add no marker when you create "
+            "none. When the work is done, call pin_complete immediately. If it is not finished this "
             "turn (blocked, waiting on the user, or continuing later), leave "
             "the pin in_progress and say so in the response; never complete a "
             "pin for unfinished work. When a later session resumes that work, "
@@ -221,7 +221,7 @@ PIN_CRITERIA = PinCriteria(
     pin_format=(
         'mcp_mem_mesh_pin_add(content="[one-line summary]", '
         'project_id="{project_id}", importance=3, tags=[...])\n'
-        'Response marker: "Pin created: <id>" or "No pin created: <reason>"\n'
+        'Response marker, only when a pin is created: "Pin created: <id>"\n'
         'On completion: mcp_mem_mesh_pin_complete(pin_id="...") - required '
         "once the work is done; unfinished work stays in_progress"
     ),
@@ -307,4 +307,4 @@ def compute_content_hash() -> str:
 # Pinned fingerprint of the definitions above. Regenerate after an intended
 # rule change with:
 #   python -c "from app.cli.prompts.behaviors import compute_content_hash as h; print(h())"
-PROMPT_CONTENT_HASH: str = "22072e81bc139998"
+PROMPT_CONTENT_HASH: str = "46f55ebb4fe62e77"

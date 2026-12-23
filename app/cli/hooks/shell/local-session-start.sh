@@ -84,15 +84,24 @@ except Exception as e:
 PY
 ) || RESUME_DATA='{"error": "mem-mesh not available"}'
 
-RULES_TEXT="__RULES_TEXT__"
+# A quoted heredoc: the rules text holds backticks and "<...>", which a
+# double-quoted string runs as commands and aborts the hook under set -e.
+RULES_TEXT=$(cat <<'MEM_MESH_RULES_TEXT'
+__RULES_TEXT__
+MEM_MESH_RULES_TEXT
+)
 
 # Build continuation reminder
+RESUME_NOTE="This hook already restored the mem-mesh session context shown here."
+if ! printf '%s' "$RESUME_DATA" | jq -e 'type == "object" and (has("error") | not)' >/dev/null 2>&1; then
+  RESUME_NOTE="This hook could not restore the mem-mesh session context. Call \`session_resume(project_id=\"${PROJECT_DIR}\", expand=\"smart\")\` to restore it."
+fi
 CONTINUATION_REMINDER=""
 if [ "$IS_CONTINUATION" = "true" ]; then
   CONTINUATION_REMINDER="
 ### [IMPORTANT] Context Continuation Detected
 This session was compacted and resumed. Previous context may be lost.
-**You MUST call \`session_resume(project_id=\"${PROJECT_DIR}\", expand=\"smart\")\` immediately** to restore mem-mesh context.
+${RESUME_NOTE}
 If there were unsaved decisions, bugs, or design changes in the previous context, save them with \`mcp__mem-mesh__add\` before continuing.
 "
 fi

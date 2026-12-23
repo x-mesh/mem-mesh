@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- pin을 만든 응답에만 `Pin created: <id>`를 쓴다. pin을 만들지 않은 응답에 `No pin created: <reason>`을 쓰라는 규칙은 없앴다. 훅 규칙 버전이 33으로 바뀌므로 `mem-mesh hooks sync-project`로 규칙을 갱신해야 한다.
+- "N턴 동안 저장하지 않았습니다" 알림은 저장 없이 지난 턴 수가 `MEM_MESH_SAVE_REMINDER_TURNS`의 배수일 때만 나온다. 전에는 기준을 넘은 뒤 저장할 때까지 매 턴 나왔다. 서버 없이 도는 로컬 훅(`local-user-prompt-submit.sh`)의 알림은 바꾸지 않았다.
+
+### Fixed
+
+- 로컬 SessionStart 훅(`local-session-start.sh`)과 Cursor 프로젝트 훅이 규칙 문구의 백틱을 셸 명령으로 실행하던 문제를 고쳤다. 로컬 훅은 이 때문에 종료 코드 2로 끝나 맥락을 주입하지 못했다. 규칙 문구는 인용 heredoc으로 넣는다.
+- compact 뒤 SessionStart 훅이 `session_resume`을 반드시 호출하라고 안내하면서, 같은 주입문의 규칙은 호출하지 말라고 하던 충돌을 없앴다. 안내는 훅이 이미 맥락을 복원했다고 알리고, 저장하지 않은 결정이 있으면 저장하라고만 한다. `CLAUDE.md` 관리 블록의 Session Gate도 주입된 맥락이 없을 때만 호출하라고 바꿨다.
+
 ## [1.41.0] - 2026-12-03
 
 ### Added

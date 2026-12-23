@@ -29,9 +29,43 @@ def test_rules_text_includes_pin_gate_contract() -> None:
 
     assert "Pin Gate" in text
     assert "Pin created: <id>" in text
-    assert "No pin created: <reason>" in text
     assert 'project_id="demo-project"' in text
     assert_no_hangul(text)
+
+
+def test_rules_ask_for_a_marker_only_when_a_pin_is_created() -> None:
+    """A "No pin created" line on every pin-less answer is noise, not a signal."""
+    from pathlib import Path
+
+    rules = render_rules_text("demo-project")
+    block = render_claude_project_rules("demo-project")
+    web_rules = Path(__file__).resolve().parents[1] / "app" / "web" / "rules"
+    docs = [
+        (web_rules / name).read_text(encoding="utf-8")
+        for name in ("DEFAULT_PROMPT.md", "modules/core.md", "modules/pins.md")
+    ]
+
+    for text in (rules, block, *docs):
+        assert "Pin created: <id>" in text
+        assert "No pin created" not in text
+        assert "exactly one" not in text
+
+
+def test_managed_block_session_gate_agrees_with_the_session_rule() -> None:
+    """The gate and core rule 2 sit in one block and must not disagree.
+
+    The gate said "call session_resume at session start" while rule 2 said the
+    hook already resumed the session and not to call it.
+    """
+    block = render_claude_project_rules("demo-project")
+    gate = next(
+        line for line in block.splitlines() if line.startswith("1. Session Gate")
+    )
+
+    assert "at session start" not in gate
+    assert "only when" in gate
+    assert 'session_resume(project_id="demo-project", expand="smart")' in gate
+    assert "Do NOT call session_resume just to fetch them" in block
 
 
 def test_rules_keep_unfinished_pins_in_progress() -> None:
