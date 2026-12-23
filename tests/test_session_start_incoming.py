@@ -51,7 +51,7 @@ def _pin(content, *, tags=None, status="in_progress"):
     return pin
 
 
-async def _run(monkeypatch, pins):
+async def _run(monkeypatch, pins, *, continuation=False):
     """POST session-start with `pins` as the resumed context; return the text."""
 
     async def _noop_record(*a, **k):
@@ -73,7 +73,7 @@ async def _run(monkeypatch, pins):
         async def get_or_create_active_session(self, **k):
             return None
 
-    hook_stub = SimpleNamespace(is_continuation=AsyncMock(return_value=False))
+    hook_stub = SimpleNamespace(is_continuation=AsyncMock(return_value=continuation))
 
     # No embedding service → memory surfacing branch stays out of the way.
     monkeypatch.setattr(
@@ -97,6 +97,25 @@ async def _run(monkeypatch, pins):
         )
     assert r.status_code == 200
     return r.json()["hookSpecificOutput"]["additionalContext"]
+
+
+@pytest.mark.asyncio
+async def test_continuation_notice_does_not_contradict_the_session_rule(monkeypatch):
+    """After a compaction the hook has already restored the context.
+
+    The notice used to say "You MUST call session_resume immediately" while the
+    session rule in the same injection said not to call it. Both went to the
+    agent in one message.
+    """
+    text = await _run(monkeypatch, [_pin("ordinary local work")], continuation=True)
+
+    assert "Context Continuation Detected" in text
+    assert "MUST call" not in text
+    assert "Do NOT call session_resume just to fetch them" in text
+    assert "### Recent Activity" in text
+
+    fresh = await _run(monkeypatch, [_pin("ordinary local work")])
+    assert "Context Continuation Detected" not in fresh
 
 
 @pytest.mark.asyncio

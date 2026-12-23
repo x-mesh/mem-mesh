@@ -29,9 +29,26 @@ def test_rules_text_includes_pin_gate_contract() -> None:
 
     assert "Pin Gate" in text
     assert "Pin created: <id>" in text
-    assert "No pin created: <reason>" in text
     assert 'project_id="demo-project"' in text
     assert_no_hangul(text)
+
+
+def test_rules_ask_for_a_marker_only_when_a_pin_is_created() -> None:
+    """A "No pin created" line on every pin-less answer is noise, not a signal."""
+    from pathlib import Path
+
+    rules = render_rules_text("demo-project")
+    block = render_claude_project_rules("demo-project")
+    web_rules = Path(__file__).resolve().parents[1] / "app" / "web" / "rules"
+    docs = [
+        (web_rules / name).read_text(encoding="utf-8")
+        for name in ("DEFAULT_PROMPT.md", "modules/core.md", "modules/pins.md")
+    ]
+
+    for text in (rules, block, *docs):
+        assert "Pin created: <id>" in text
+        assert "No pin created" not in text
+        assert "exactly one" not in text
 
 
 def test_rules_keep_unfinished_pins_in_progress() -> None:

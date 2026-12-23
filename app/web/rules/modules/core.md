@@ -31,7 +31,7 @@ discussion.
 pin_add(content="<one-line task summary>", project_id="<project_id>", importance=3)
 ```
 
-State one marker: `Pin created: <id>` or `No pin created: <reason>`.
+When you create a pin, state `Pin created: <id>`. Add no marker when you create none.
 Complete created pins before the final response.
 
 ## Search Gate

@@ -92,7 +92,7 @@ if [ "$IS_CONTINUATION" = "true" ]; then
   CONTINUATION_REMINDER="
 ### [IMPORTANT] Context Continuation Detected
 This session was compacted and resumed. Previous context may be lost.
-**You MUST call \`session_resume(project_id=\"${PROJECT_DIR}\", expand=\"smart\")\` immediately** to restore mem-mesh context.
+This hook already restored the mem-mesh session context shown here.
 If there were unsaved decisions, bugs, or design changes in the previous context, save them with \`mcp__mem-mesh__add\` before continuing.
 "
 fi

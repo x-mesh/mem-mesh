@@ -163,7 +163,7 @@ try:
 
     parts = []
     turns_since_save = assistant_turns - last_save_turn
-    if turns_since_save >= interval and assistant_turns >= interval:
+    if interval > 0 and turns_since_save > 0 and turns_since_save % interval == 0:
         parts.append(f'mem-mesh에 {turns_since_save}턴 동안 저장하지 않았습니다. 중요한 결정/버그 수정/설계 변경이 있었다면 mcp__mem-mesh__add로 저장하세요.')
 
     if parts:

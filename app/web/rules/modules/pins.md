@@ -31,11 +31,11 @@ pin_add(content="<one-line task summary>", project_id="<project_id>", importance
 pin_complete(pin_id="<pin_id>")
 ```
 
-State exactly one marker in the visible response:
+When you create a pin, state this marker in the visible response. Add no
+marker when you create none.
 
 ```text
 Pin created: <id>
-No pin created: <reason>
 ```
 
 Call `pin_complete` when the work is done. If the work is not finished this
