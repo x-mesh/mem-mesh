@@ -38,7 +38,6 @@ from app.cli.hooks.json_ops import (  # noqa: F401
     _is_mem_mesh_hook,
     _merge_hook_entries,
     _merge_json_settings,
-    _remove_hook_event,
     _remove_json_key,
     _remove_kiro_mem_mesh_hooks,
     _remove_mem_mesh_hooks_from_json,

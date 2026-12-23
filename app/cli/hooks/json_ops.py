@@ -126,16 +126,31 @@ def _is_mem_mesh_entry(entry: Dict[str, Any]) -> bool:
     return any(isinstance(hook, dict) and _is_mem_mesh_hook(hook) for hook in hooks)
 
 
+def _strip_mem_mesh_hooks(entries: List[Any]) -> List[Any]:
+    """Drop mem-mesh hooks, keeping other hooks that share a group with them."""
+    kept: List[Any] = []
+    for entry in entries:
+        if not isinstance(entry, dict) or not _is_mem_mesh_entry(entry):
+            kept.append(entry)
+            continue
+        if _is_mem_mesh_hook(entry):
+            continue
+        others = [
+            hook
+            for hook in entry["hooks"]
+            if not (isinstance(hook, dict) and _is_mem_mesh_hook(hook))
+        ]
+        if others:
+            kept.append({**entry, "hooks": others})
+    return kept
+
+
 def _merge_hook_entries(
     existing_entries: List[Dict[str, Any]],
     patch_entries: List[Dict[str, Any]],
 ) -> List[Dict[str, Any]]:
     """Merge event entries while preserving non mem-mesh user hooks."""
-    preserved = [
-        entry
-        for entry in existing_entries
-        if isinstance(entry, dict) and not _is_mem_mesh_entry(entry)
-    ]
+    preserved = _strip_mem_mesh_hooks(existing_entries)
     passthrough = [
         entry
         for entry in patch_entries
@@ -206,25 +221,13 @@ def _remove_json_key(path: Path, key: str) -> None:
         _atomic_write_text(path, json.dumps(data, indent=2, ensure_ascii=False) + "\n")
 
 
-def _remove_hook_event(path: Path, event_name: str) -> None:
-    """Remove a specific hook event from the hooks section of a JSON file."""
-    if not path.exists():
-        return
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (json.JSONDecodeError, OSError):
-        return
-    hooks = data.get("hooks", {})
-    if event_name in hooks:
-        del hooks[event_name]
-        _atomic_write_text(
-            path,
-            json.dumps(data, indent=2, ensure_ascii=False, sort_keys=True) + "\n",
-        )
+def _remove_mem_mesh_hooks_from_json(
+    path: Path, *, event_name: Optional[str] = None
+) -> None:
+    """Remove mem-mesh hooks from hooks.json, preserving user hooks.
 
-
-def _remove_mem_mesh_hooks_from_json(path: Path) -> None:
-    """Remove mem-mesh hook entries from hooks.json, preserving user entries."""
+    ``event_name`` limits the removal to one event.
+    """
     if not path.exists():
         return
     try:
@@ -237,19 +240,15 @@ def _remove_mem_mesh_hooks_from_json(path: Path) -> None:
         return
 
     changed = False
-    for event_name, entries in list(hooks.items()):
-        if not isinstance(entries, list):
+    for name, entries in list(hooks.items()):
+        if not isinstance(entries, list) or event_name not in (None, name):
             continue
-        filtered = [
-            entry
-            for entry in entries
-            if not (isinstance(entry, dict) and _is_mem_mesh_entry(entry))
-        ]
-        if len(filtered) != len(entries):
-            hooks[event_name] = filtered
+        filtered = _strip_mem_mesh_hooks(entries)
+        if filtered != entries:
+            hooks[name] = filtered
             changed = True
-        if not hooks[event_name]:
-            del hooks[event_name]
+        if not hooks[name]:
+            del hooks[name]
             changed = True
 
     if changed:

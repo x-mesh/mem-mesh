@@ -10,6 +10,7 @@ import pytest
 
 from app.cli import install_hooks
 from app.cli.codex_config import codex_hook_trust_record_counts
+from app.cli.hooks import json_ops
 from app.cli.hooks.json_ops import (
     _count_mem_mesh_hook_entries,
     _is_mem_mesh_hook,
@@ -824,6 +825,99 @@ def test_remove_mem_mesh_hooks_from_json_strips_http_entries(tmp_path: Path) -> 
     ]
     assert "/opt/user.sh" in cmds  # user hook preserved
     assert all("/api/hooks/claude/" not in c for c in cmds)  # mem-mesh http gone
+
+
+def _commands(settings: Path, event: str) -> list:
+    entries = json.loads(settings.read_text(encoding="utf-8"))["hooks"].get(event, [])
+    return [
+        hook["command"] for entry in entries for hook in entry.get("hooks", [entry])
+    ]
+
+
+_SHARED_GROUP = {
+    "matcher": "Edit",
+    "hooks": [
+        {"type": "command", "command": "/opt/before.sh"},
+        {"type": "command", "command": "~/.claude/hooks/mem-mesh-stop-decide.sh"},
+        {"type": "command", "command": "/opt/after.sh", "timeout": 7},
+    ],
+}
+
+
+@pytest.mark.parametrize("module", [install_hooks, json_ops])
+def test_merge_keeps_other_hooks_in_a_shared_group(tmp_path: Path, module) -> None:
+    settings = tmp_path / "hooks.json"
+    settings.write_text(
+        json.dumps({"hooks": {"Stop": [_SHARED_GROUP]}}), encoding="utf-8"
+    )
+    managed = {"hooks": [{"type": "command", "command": "/new/mem-mesh-stop.sh"}]}
+    for _ in range(2):
+        module._merge_json_settings(settings, {"hooks": {"Stop": [managed]}})
+
+    data = json.loads(settings.read_text(encoding="utf-8"))
+    assert data["hooks"]["Stop"] == [
+        {
+            "matcher": "Edit",
+            "hooks": [_SHARED_GROUP["hooks"][0], _SHARED_GROUP["hooks"][2]],
+        },
+        managed,
+    ]
+
+
+def test_remove_keeps_other_hooks_in_a_shared_group(tmp_path: Path) -> None:
+    settings = tmp_path / "hooks.json"
+    only_mem_mesh = {"hooks": [_SHARED_GROUP["hooks"][1]]}
+    settings.write_text(
+        json.dumps({"hooks": {"Stop": [_SHARED_GROUP], "PreCompact": [only_mem_mesh]}}),
+        encoding="utf-8",
+    )
+    _remove_mem_mesh_hooks_from_json(settings)
+    assert _commands(settings, "Stop") == ["/opt/before.sh", "/opt/after.sh"]
+    assert "PreCompact" not in json.loads(settings.read_text(encoding="utf-8"))["hooks"]
+
+
+def test_install_codex_keeps_other_hooks_in_a_shared_group(
+    tmp_path: Path, monkeypatch
+) -> None:
+    codex = tmp_path / ".codex"
+    settings = codex / "hooks.json"
+    monkeypatch.setattr(install_hooks, "CODEX_HOOKS_DIR", codex / "hooks")
+    monkeypatch.setattr(install_hooks, "CODEX_HOOKS_FILE", settings)
+    monkeypatch.setattr(install_hooks, "CODEX_CONFIG", codex / "config.toml")
+    monkeypatch.setattr(install_hooks, "HOOK_TOKEN_FILE", tmp_path / "hook_token")
+    codex.mkdir()
+    settings.write_text(
+        json.dumps({"hooks": {"Stop": [_SHARED_GROUP]}}), encoding="utf-8"
+    )
+    install_hooks._install_codex("http://localhost:8000", "api", "")
+    commands = _commands(settings, "Stop")
+    assert commands[:2] == ["/opt/before.sh", "/opt/after.sh"]
+    assert len([c for c in commands if "mem-mesh-" in c]) == 1
+
+
+def test_install_cursor_keeps_other_post_tool_use_hooks(
+    tmp_path: Path, monkeypatch
+) -> None:
+    cursor = tmp_path / ".cursor"
+    settings = cursor / "hooks.json"
+    monkeypatch.setattr(install_hooks, "CURSOR_HOOKS_DIR", cursor / "hooks")
+    monkeypatch.setattr(install_hooks, "CURSOR_SETTINGS", settings)
+    cursor.mkdir()
+    settings.write_text(
+        json.dumps(
+            {
+                "hooks": {
+                    "postToolUse": [
+                        {"command": "~/.cursor/hooks/mem-mesh-track.sh"},
+                        {"command": "/opt/user.sh", "matcher": "Skill"},
+                    ]
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    install_hooks._install_cursor("http://localhost:8000", "api", "")
+    assert _commands(settings, "postToolUse") == ["/opt/user.sh"]
 
 
 def test_render_rejects_project_id_injection() -> None:

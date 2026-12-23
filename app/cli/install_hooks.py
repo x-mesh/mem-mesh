@@ -39,7 +39,10 @@ from app.cli.hooks.hook_log import HOOK_LOG_BLOCK
 from app.cli.hooks.json_ops import (
     MalformedSettingsError,
     _atomic_write_text,
+    _is_mem_mesh_entry,
     _load_settings_or_raise,
+    _merge_hook_entries,
+    _remove_mem_mesh_hooks_from_json,
 )
 from app.cli.hooks.keywords import KEYWORD_MATCHER_BLOCK
 from app.cli.hooks.netcheck import check_http_hook_url
@@ -584,55 +587,6 @@ def _write_script(path: Path, content: str) -> bool:
     return True
 
 
-def _is_mem_mesh_hook(hook: Dict[str, Any]) -> bool:
-    """Return True if a hook definition belongs to mem-mesh."""
-    hook_type = str(hook.get("type", ""))
-    command = str(hook.get("command", ""))
-    prompt = str(hook.get("prompt", ""))
-    url = str(hook.get("url", ""))
-    if "mem-mesh-" in command:
-        return True
-    # http mode: native HTTP hooks point at the mem-mesh hook endpoints.
-    if hook_type == "http" and "/api/hooks/claude/" in url:
-        return True
-    if hook_type == "prompt" and "mcp__mem-mesh__add" in prompt:
-        return True
-    return False
-
-
-def _is_mem_mesh_entry(entry: Dict[str, Any]) -> bool:
-    """Return True if a hook entry contains mem-mesh managed hooks."""
-    if _is_mem_mesh_hook(entry):
-        return True
-    hooks = entry.get("hooks", [])
-    if not isinstance(hooks, list):
-        return False
-    return any(isinstance(hook, dict) and _is_mem_mesh_hook(hook) for hook in hooks)
-
-
-def _merge_hook_entries(
-    existing_entries: List[Dict[str, Any]],
-    patch_entries: List[Dict[str, Any]],
-) -> List[Dict[str, Any]]:
-    """Merge event entries while preserving non mem-mesh user hooks."""
-    preserved = [
-        entry
-        for entry in existing_entries
-        if isinstance(entry, dict) and not _is_mem_mesh_entry(entry)
-    ]
-    passthrough = [
-        entry
-        for entry in patch_entries
-        if isinstance(entry, dict) and not _is_mem_mesh_entry(entry)
-    ]
-    managed = [
-        entry
-        for entry in patch_entries
-        if isinstance(entry, dict) and _is_mem_mesh_entry(entry)
-    ]
-    return preserved + passthrough + managed
-
-
 def _merge_json_settings(
     path: Path, patch: Dict[str, Any], *, force: bool = False
 ) -> None:
@@ -683,61 +637,6 @@ def _remove_json_key(path: Path, key: str) -> None:
     if key in data:
         del data[key]
         _atomic_write_text(path, json.dumps(data, indent=2, ensure_ascii=False) + "\n")
-
-
-def _remove_hook_event(path: Path, event_name: str) -> None:
-    """Remove a specific hook event from the hooks section of a JSON file."""
-    if not path.exists():
-        return
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (json.JSONDecodeError, OSError):
-        return
-    hooks = data.get("hooks", {})
-    if event_name in hooks:
-        del hooks[event_name]
-        _atomic_write_text(
-            path,
-            json.dumps(data, indent=2, ensure_ascii=False, sort_keys=True) + "\n",
-        )
-
-
-def _remove_mem_mesh_hooks_from_json(path: Path) -> None:
-    """Remove mem-mesh hook entries from hooks.json, preserving user entries."""
-    if not path.exists():
-        return
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (json.JSONDecodeError, OSError):
-        return
-
-    hooks = data.get("hooks", {})
-    if not isinstance(hooks, dict):
-        return
-
-    changed = False
-    for event_name, entries in list(hooks.items()):
-        if not isinstance(entries, list):
-            continue
-        filtered = [
-            entry
-            for entry in entries
-            if not (isinstance(entry, dict) and _is_mem_mesh_entry(entry))
-        ]
-        if len(filtered) != len(entries):
-            hooks[event_name] = filtered
-            changed = True
-        if not hooks[event_name]:
-            del hooks[event_name]
-            changed = True
-
-    if changed:
-        if not hooks:
-            data.pop("hooks", None)
-        _atomic_write_text(
-            path,
-            json.dumps(data, indent=2, ensure_ascii=False, sort_keys=True) + "\n",
-        )
 
 
 def _count_mem_mesh_hook_entries(path: Path) -> int:
@@ -1868,7 +1767,7 @@ def _install_cursor(
         force=force,
     )
     # Remove legacy postToolUse (track hook) from hooks.json
-    _remove_hook_event(settings_path, "postToolUse")
+    _remove_mem_mesh_hooks_from_json(settings_path, event_name="postToolUse")
     print(f"  -> {settings_path}")
 
     print("[cursor] Done.")

@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- `mem-mesh hooks install`과 `uninstall`이 다른 도구의 훅을 지우던 문제를 고쳤다. mem-mesh 훅과 같은 묶음에 등록된 훅은 묶음째 사라졌고, Cursor의 `postToolUse`는 이벤트 전체가 지워졌다. 이제 mem-mesh 훅만 빼고 나머지 훅과 `matcher`는 그대로 둔다.
+
 ## [1.41.1] - 2026-12-23
 
 ### Changed
