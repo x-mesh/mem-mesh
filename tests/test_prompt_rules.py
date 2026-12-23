@@ -51,6 +51,23 @@ def test_rules_ask_for_a_marker_only_when_a_pin_is_created() -> None:
         assert "exactly one" not in text
 
 
+def test_managed_block_session_gate_agrees_with_the_session_rule() -> None:
+    """The gate and core rule 2 sit in one block and must not disagree.
+
+    The gate said "call session_resume at session start" while rule 2 said the
+    hook already resumed the session and not to call it.
+    """
+    block = render_claude_project_rules("demo-project")
+    gate = next(
+        line for line in block.splitlines() if line.startswith("1. Session Gate")
+    )
+
+    assert "at session start" not in gate
+    assert "only when" in gate
+    assert 'session_resume(project_id="demo-project", expand="smart")' in gate
+    assert "Do NOT call session_resume just to fetch them" in block
+
+
 def test_rules_keep_unfinished_pins_in_progress() -> None:
     rules = render_rules_text("demo-project")
     block = render_claude_project_rules("demo-project")
