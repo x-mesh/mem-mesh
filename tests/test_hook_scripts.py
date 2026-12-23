@@ -524,6 +524,40 @@ def test_codex_local_session_start_compact_keeps_bounded_real_context(
     assert "Detailed hook output suppressed for Codex" not in rendered
 
 
+def test_local_session_start_continuation_notice_follows_resume_result(
+    tmp_path: Path,
+) -> None:
+    """A failed resume must not be announced as a restored context."""
+    transcript = tmp_path / "transcript.jsonl"
+    transcript.write_text(
+        '{"type": "assistant"}\n{"type": "assistant"}\n', encoding="utf-8"
+    )
+    # No mem-mesh package at this path, so the resume lookup returns an error.
+    script = tmp_path / "hook.sh"
+    script.write_text(
+        _render_local_template(LOCAL_SESSION_START_HOOK_TEMPLATE, str(tmp_path)),
+        encoding="utf-8",
+    )
+    script.chmod(0o755)
+
+    result = _run_hook(
+        script,
+        {"session_id": "s1", "cwd": str(tmp_path), "transcript_path": str(transcript)},
+        cwd=tmp_path,
+    )
+
+    assert result.returncode == 0
+    context = json.loads(result.stdout)["hookSpecificOutput"]["additionalContext"]
+    assert "Context Continuation Detected" in context
+    assert '"error"' in context
+    assert "already restored" not in context
+    assert "could not restore" in context
+    assert "session_resume(project_id=" in context
+    # The rules text reaches the output unchanged, backticks included.
+    assert "`Pin created: <id>`" in context
+    assert "git cat-file -e <commit_hash>" in context
+
+
 # ---------------------------------------------------------------------------
 # kiro-stop tests
 # ---------------------------------------------------------------------------
