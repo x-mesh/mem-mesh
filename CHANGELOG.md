@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- git worktree에서 실행한 훅이 메모리를 브랜치 이름의 project_id로 저장하던 문제를 고쳤다. worktree 디렉터리 이름이 브랜치 이름이라, 그렇게 저장된 메모리는 원래 저장소 세션에 주입되지 않았다. HTTP 훅은 `~/.gk/worktree/<repo>/…`와 `<repo>/.claude/worktrees/<name>` 아래의 cwd를 `<repo>`로 해석하고, 셸 훅과 `mem-mesh init`은 `git rev-parse --git-common-dir`로 저장소 이름을 찾는다. 서브모듈의 linked worktree는 서브모듈 이름으로 해석한다. 셸 훅을 쓰는 클라이언트는 훅을 다시 설치해야 적용된다.
 - 로컬 SessionStart 훅(`local-session-start.sh`)과 Cursor 프로젝트 훅이 규칙 문구의 백틱을 셸 명령으로 실행하던 문제를 고쳤다. 로컬 훅은 이 때문에 종료 코드 2로 끝나 맥락을 주입하지 못했다. 규칙 문구는 인용 heredoc으로 넣는다.
 - compact 뒤 SessionStart 훅이 `session_resume`을 반드시 호출하라고 안내하면서, 같은 주입문의 규칙은 호출하지 말라고 하던 충돌을 없앴다. 안내는 훅이 이미 맥락을 복원했다고 알리고, 저장하지 않은 결정이 있으면 저장하라고만 한다. `CLAUDE.md` 관리 블록의 Session Gate도 주입된 맥락이 없을 때만 호출하라고 바꿨다.
 
