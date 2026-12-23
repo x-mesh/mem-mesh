@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.41.1] - 2026-12-23
+
 ### Changed
 
 - pin을 만든 응답에만 `Pin created: <id>`를 쓴다. pin을 만들지 않은 응답에 `No pin created: <reason>`을 쓰라는 규칙은 없앴다. 훅 규칙 버전이 33으로 바뀌므로 `mem-mesh hooks sync-project`로 규칙을 갱신해야 한다.
