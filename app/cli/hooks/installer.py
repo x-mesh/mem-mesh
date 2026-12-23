@@ -25,7 +25,7 @@ from app.cli.hooks.cursor_adapters import (
 from app.cli.hooks.json_ops import (
     _atomic_write_text,
     _merge_json_settings,
-    _remove_hook_event,
+    _remove_mem_mesh_hooks_from_json,
 )
 from app.cli.hooks.renderer import (
     _render_local_template,
@@ -563,7 +563,7 @@ def _install_claude(
     hooks_settings = _build_claude_hooks_settings(profile)
     _merge_json_settings(CLAUDE_SETTINGS, hooks_settings)
     # Remove legacy PostToolUse (track hook) from settings
-    _remove_hook_event(CLAUDE_SETTINGS, "PostToolUse")
+    _remove_mem_mesh_hooks_from_json(CLAUDE_SETTINGS, event_name="PostToolUse")
     print(f"  -> {CLAUDE_SETTINGS}")
 
     if profile == "enhanced":
@@ -798,7 +798,7 @@ def _install_cursor(
         CURSOR_SETTINGS, _build_cursor_hooks_settings(CURSOR_HOOKS_DIR, scope="global")
     )
     # Remove legacy postToolUse (track hook) from hooks.json
-    _remove_hook_event(CURSOR_SETTINGS, "postToolUse")
+    _remove_mem_mesh_hooks_from_json(CURSOR_SETTINGS, event_name="postToolUse")
     print(f"  -> {CURSOR_SETTINGS}")
 
     print("[cursor] Done.")
