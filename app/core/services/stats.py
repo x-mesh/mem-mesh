@@ -335,6 +335,26 @@ class StatsService:
             logger.error(f"Failed to get date range stats: {e}")
             raise
 
+    async def get_project_names(self) -> List[Dict[str, Any]]:
+        """프로젝트 필터용 id·이름·메모리 수 (메모리가 많은 순)."""
+        rows = await self.db.fetchall(
+            """
+            SELECT COALESCE(project_id, 'default') AS pid, COUNT(*) AS memory_count
+            FROM memories
+            GROUP BY pid
+            ORDER BY memory_count DESC
+            """,
+            (),
+        )
+        return [
+            {
+                "id": row["pid"],
+                "name": "Default Project" if row["pid"] == "default" else row["pid"],
+                "memory_count": row["memory_count"],
+            }
+            for row in rows
+        ]
+
     async def get_projects_detail(self) -> List[Dict[str, Any]]:
         """
         프로젝트별 상세 정보 조회 (서버에서 집계)

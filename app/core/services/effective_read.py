@@ -7,15 +7,23 @@ import json
 import logging
 import re
 from datetime import datetime, timezone
-from typing import Any, Dict, Iterable, List, Optional, Sequence, Set
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
-from ..database.base import Database, anchored_path_filter_clause, value_filter_clause
+from ..database.base import (
+    Database,
+    anchored_path_filter_clause,
+    created_range_clause,
+    value_filter_clause,
+)
 from ..schemas.responses import RelatedMemory, SearchResponse, SearchResult
 from .cache_manager import get_cache_manager
 
 logger = logging.getLogger(__name__)
 
 _TOKEN_RE = re.compile(r"\w+", re.UNICODE)
+_BROWSE_SORT_COLUMNS = frozenset(
+    {"created_at", "updated_at", "category", "project_id", "source"}
+)
 
 
 def _json_object(value: Any) -> Any:
@@ -442,10 +450,10 @@ class EffectiveReadService:
         results.sort(key=lambda item: (-item.similarity_score, item.id))
         return results if limit is None else results[: max(0, limit)]
 
-    async def _raw_candidates(
-        self, query: str, filters: Dict[str, Any], limit: int, offset: int = 0
-    ) -> SearchResponse:
-        excluded = await self.raw_exclusion(filters)
+    @staticmethod
+    def _raw_conditions(filters: Dict[str, Any]) -> tuple[List[str], List[Any]]:
+        """SQL conditions and params selecting canonical memories for ``filters``."""
+
         conditions = ["COALESCE(m.status, 'canonical') = 'canonical'"]
         params: List[Any] = []
         condition, values = value_filter_clause(
@@ -475,6 +483,114 @@ class EffectiveReadService:
                 params.extend(values)
         if filters.get("starred_only"):
             conditions.append("m.is_starred = 1")
+        return conditions, params
+
+    async def _browse(
+        self,
+        filters: Dict[str, Any],
+        limit: int,
+        offset: int,
+        sort_by: str,
+        sort_direction: str,
+        created_range: Optional[Tuple[Optional[str], Optional[str]]] = None,
+    ) -> SearchResponse:
+        """List effective documents in column order, for a query-less request.
+
+        Every document scores the same without a query, so ranking by score would
+        order the page by id.
+        """
+
+        column = sort_by if sort_by in _BROWSE_SORT_COLUMNS else "created_at"
+        descending = sort_direction.lower() != "asc"
+
+        def key(value: Any) -> tuple[bool, str]:
+            # SQLite sorts NULL before every value.
+            return (value is not None, str(value or ""))
+
+        curated = await self.search_curated("", None, filters, limit=None)
+        # A covered source stays hidden even when its derived document falls
+        # outside the range, so the range never reaches raw_exclusion.
+        excluded = sorted(await self.raw_exclusion(filters))
+        excluded_marks = ",".join("?" for _ in excluded)
+        conditions, params = self._raw_conditions(filters)
+        where = " AND ".join(conditions)
+        range_sql = ""
+        if created_range:
+            start, end = created_range
+            curated = [
+                item
+                for item in curated
+                if (not start or item.created_at >= start)
+                and (not end or item.created_at < end)
+            ]
+            range_sql, range_params = created_range_clause(
+                created_range, "m.created_at"
+            )
+            params.extend(range_params)
+
+        # Counting the excluded rows separately keeps the full count on the
+        # covering index, which has no id column.
+        count_sql = (
+            f"SELECT COUNT(*) AS total FROM memories m WHERE {where}"
+            + range_sql.replace("m.created_at", "+m.created_at")
+        )
+        count = await self.db.fetchone(count_sql, tuple(params))
+        total = int(count["total"]) + len(curated)
+        if excluded:
+            hidden = await self.db.fetchone(
+                f"{count_sql} AND m.id IN ({excluded_marks})", (*params, *excluded)
+            )
+            total -= int(hidden["total"])
+
+        # At most len(curated) derived documents can sit before the page, so its
+        # canonical rows start no earlier than this.
+        raw_offset = max(0, offset - len(curated))
+        not_excluded = f" AND m.id NOT IN ({excluded_marks})" if excluded else ""
+        rows = await self.db.fetchall(
+            f"SELECT m.* FROM memories m WHERE {where}{range_sql}{not_excluded}"
+            + f" ORDER BY m.{column} {'DESC' if descending else 'ASC'}, m.id"
+            + " LIMIT ? OFFSET ?",
+            (*params, *excluded, offset + limit - raw_offset, raw_offset),
+        )
+        entries = [
+            (
+                # A derived document has no updated_at of its own.
+                key(
+                    item.created_at if column == "updated_at" else getattr(item, column)
+                ),
+                item,
+            )
+            for item in curated
+        ]
+        entries.extend((key(row[column]), self._raw_result(row, 0.5)) for row in rows)
+        entries.sort(key=lambda entry: entry[1].id)
+        entries.sort(key=lambda entry: entry[0], reverse=descending)
+        first = offset - raw_offset
+        return SearchResponse(
+            results=[item for _, item in entries[first : first + limit]], total=total
+        )
+
+    @staticmethod
+    def _raw_result(row: Any, score: float) -> SearchResult:
+        return SearchResult(
+            id=str(row["id"]),
+            content=str(row["content"] or ""),
+            similarity_score=score,
+            created_at=str(row["created_at"] or ""),
+            project_id=row["project_id"],
+            category=str(row["category"] or "task"),
+            source=str(row["source"] or ""),
+            client=row["client"] if "client" in row.keys() else None,
+            tags=_parse_tags(row),
+            anchors=_parse_anchors(row),
+            is_starred=_parse_starred(row),
+        )
+
+    async def _raw_candidates(
+        self, query: str, filters: Dict[str, Any], limit: int, offset: int = 0
+    ) -> SearchResponse:
+        excluded = await self.raw_exclusion(filters)
+        conditions, params = self._raw_conditions(filters)
         if excluded:
             placeholders = ",".join("?" for _ in excluded)
             conditions.append(f"m.id NOT IN ({placeholders})")
@@ -551,19 +667,7 @@ class EffectiveReadService:
         )
         results = []
         for row in rows:
-            item = SearchResult(
-                id=str(row["id"]),
-                content=str(row["content"] or ""),
-                similarity_score=self._score(query, str(row["content"] or "")),
-                created_at=str(row["created_at"] or ""),
-                project_id=row["project_id"],
-                category=str(row["category"] or "task"),
-                source=str(row["source"] or ""),
-                client=row["client"] if "client" in row.keys() else None,
-                tags=_parse_tags(row),
-                anchors=_parse_anchors(row),
-                is_starred=_parse_starred(row),
-            )
+            item = self._raw_result(row, self._score(query, str(row["content"] or "")))
             if query.strip() and item.similarity_score <= 0:
                 continue
             results.append(item)
@@ -581,11 +685,22 @@ class EffectiveReadService:
         limit: int = 5,
         offset: int = 0,
         query_embedding: Any = None,
+        sort_by: str = "created_at",
+        sort_direction: str = "desc",
+        created_range: Optional[Tuple[Optional[str], Optional[str]]] = None,
     ) -> SearchResponse:
-        """Search derived and uncovered canonical rows before applying top-k."""
+        """Search derived and uncovered canonical rows before applying top-k.
+
+        ``sort_by``, ``sort_direction`` and ``created_range`` apply only without a
+        query.
+        """
 
         filters = filters or {}
         await self._revalidate_active_results(filters.get("project_id"))
+        if not query.strip():
+            return await self._browse(
+                filters, limit, offset, sort_by, sort_direction, created_range
+            )
         revision = await self.get_read_revision()
         cache_category = filters.get("category")
         if isinstance(cache_category, (list, tuple, set)):

@@ -1321,6 +1321,14 @@
   transition: all 100ms ease;
 }
 
+.load-more-btn .spinner {
+  display: inline-block;
+  width: 12px;
+  height: 12px;
+  margin-right: var(--space-2);
+  vertical-align: -2px;
+}
+
 .load-more-btn:hover {
   background: var(--bg-secondary);
   border-color: var(--text-muted);

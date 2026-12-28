@@ -41,7 +41,7 @@ async def test_effective_pagination_collects_offset_candidates():
         )
 
     service._raw_candidates = AsyncMock(side_effect=candidates)
-    response = await service.search("", limit=5, offset=25)
+    response = await service.search("body", limit=5, offset=25)
     assert len(response.results) == 5
 
 
@@ -339,3 +339,154 @@ async def test_effective_cache_reuses_response_and_bypasses_source_filter(temp_d
     assert service._raw_candidates.await_count == 2
     assert service.cache_manager.get_cached_search.await_count == 2
     assert {item.source for item in filtered.results} == {"left"}
+
+
+async def _browse_fixture(temp_db):
+    """Ids sort opposite to dates, plus one active result covering two memories."""
+    from app.core.services.memory_reconciler import MemoryReconcilerService
+    from tests.test_memory_reconciler import MergeProvider, _add_memory, _FakeEmbedding
+
+    await _add_memory(temp_db, "s1", "The same release requires review.")
+    await _add_memory(temp_db, "s2", "The same release requires review.")
+    service = MemoryReconcilerService(
+        temp_db, embedding_service=_FakeEmbedding(temp_db.embedding_dim)
+    )
+    await service.create_run("reconciler-project", dry_run=False)
+    processed = await service.process_next("worker", MergeProvider())
+    assert processed["status"] == "active"
+    await temp_db.execute(
+        "UPDATE curated_results SET created_at = '2026-03-15T12:00:00Z'"
+    )
+    for i in range(1, 31):
+        await _add_memory(temp_db, f"m{31 - i:02d}", f"Note {i}")
+        await temp_db.execute(
+            "UPDATE memories SET created_at = ? WHERE id = ?",
+            (f"2026-03-{i:02d}T00:00:00Z", f"m{31 - i:02d}"),
+        )
+    return processed["result_id"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("direction", ["desc", "asc"])
+@pytest.mark.parametrize("page_size", [1, 4, 7, 50])
+async def test_browse_with_active_result_is_ordered_across_pages(
+    temp_db, direction, page_size
+):
+    from app.core.services.unified_search import UnifiedSearchService
+
+    result_id = await _browse_fixture(temp_db)
+    service = UnifiedSearchService(temp_db, None)
+    seen = []
+    for offset in range(0, 40, page_size):
+        page = await service.search(
+            "",
+            project_id="reconciler-project",
+            limit=page_size,
+            offset=offset,
+            sort_by="created_at",
+            sort_direction=direction,
+        )
+        assert page.total == 31
+        seen.extend(page.results)
+
+    dates = [item.created_at for item in seen]
+    assert dates == sorted(dates, reverse=direction == "desc")
+    ids = [item.id for item in seen]
+    assert len(ids) == len(set(ids)) == 31
+    assert result_id in ids
+    assert not {"s1", "s2"} & set(ids)
+
+
+@pytest.mark.asyncio
+async def test_browse_with_active_result_honors_sort_column(temp_db):
+    from app.core.services.unified_search import UnifiedSearchService
+
+    await _browse_fixture(temp_db)
+    await temp_db.execute("UPDATE memories SET category = 'bug' WHERE id = 'm07'")
+    service = UnifiedSearchService(temp_db, None)
+    page = await service.search("", limit=1, sort_by="category", sort_direction="asc")
+    assert [item.id for item in page.results] == ["m07"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("query", ["", " "])
+async def test_browse_with_active_result_applies_date_range(temp_db, query):
+    from app.core.services.unified_search import UnifiedSearchService
+
+    result_id = await _browse_fixture(temp_db)
+    service = UnifiedSearchService(temp_db, None)
+    page = await service.search(
+        query,
+        limit=50,
+        date_from="2026-03-14",
+        date_to="2026-03-16",
+        temporal_mode="filter",
+    )
+    assert [item.id for item in page.results] == ["m15", result_id, "m16", "m17"]
+    assert page.total == 4
+
+
+@pytest.mark.asyncio
+async def test_browse_with_active_result_applies_time_range(temp_db):
+    from datetime import datetime, timezone
+
+    from app.core.services.unified_search import UnifiedSearchService
+
+    await _browse_fixture(temp_db)
+    await temp_db.execute("UPDATE memories SET created_at = '2020-01-01T00:00:00Z'")
+    await temp_db.execute(
+        "UPDATE memories SET created_at = ? WHERE id = 'm07'",
+        (datetime.now(timezone.utc).isoformat(),),
+    )
+    await temp_db.execute("UPDATE curated_results SET status = 'active'")
+    service = UnifiedSearchService(temp_db, None)
+    page = await service.search("", time_range="today", temporal_mode="filter")
+    assert [item.id for item in page.results] == ["m07"]
+
+
+@pytest.mark.asyncio
+async def test_query_date_range_does_not_change_cached_results(temp_db):
+    from app.core.services.unified_search import UnifiedSearchService
+
+    await _browse_fixture(temp_db)
+    service = UnifiedSearchService(temp_db, None)
+    everything = await service.search("Note", limit=50)
+    scores = [item.similarity_score for item in everything.results]
+    assert len(scores) == 30
+
+    ranged = await service.search(
+        "Note", limit=50, date_from="2026-03-30", temporal_mode="filter"
+    )
+    assert [item.id for item in ranged.results] == ["m01"]
+    await service.search("Note", limit=50, temporal_mode="decay")
+
+    again = await service.search("Note", limit=50)
+    assert [item.similarity_score for item in again.results] == scores
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("page_size", [1, 3, 5])
+async def test_browse_date_range_pages_to_the_end_with_active_result(
+    temp_db, page_size
+):
+    from app.core.services.unified_search import UnifiedSearchService
+
+    result_id = await _browse_fixture(temp_db)
+    # Covered sources inside the range must be neither listed nor counted.
+    await temp_db.execute(
+        "UPDATE curated_results SET created_at = '2026-03-12T12:00:00Z'"
+    )
+    service = UnifiedSearchService(temp_db, None)
+    seen = []
+    for offset in range(0, 12, page_size):
+        page = await service.search(
+            "",
+            limit=page_size,
+            offset=offset,
+            date_from="2026-03-10",
+            date_to="2026-03-17",
+            temporal_mode="filter",
+        )
+        assert page.total == 9
+        seen.extend(item.id for item in page.results)
+    assert seen == ["m14", "m15", "m16", "m17", "m18", result_id, "m19", "m20", "m21"]

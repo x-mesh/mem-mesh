@@ -17,11 +17,14 @@
 - **best-effort**: 검색 실패는 절대 세션 재개를 깨뜨리지 않는다 — 빈 목록 반환.
 """
 
+import asyncio
 import json
 import logging
 import re
+import time
 from datetime import datetime
-from typing import Any, List, Optional, Set, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
+from weakref import WeakKeyDictionary
 
 logger = logging.getLogger(__name__)
 
@@ -585,7 +588,7 @@ async def fetch_tag_facets(
     params: list = []
     proj = "" if not project_id else " AND m.project_id = ?"
     src_select = (
-        f"SELECT je.value AS tag, m.id AS mid "
+        f"SELECT je.value AS tag, m.rowid AS mid "
         f"FROM memories m, json_each(m.tags) je {where}{proj}"
     )
     if project_id:
@@ -596,7 +599,7 @@ async def fetch_tag_facets(
         selects.append(src_select)
     if await _enrichment_table_exists(db):
         enr_select = (
-            f"SELECT je.value AS tag, m.id AS mid "
+            f"SELECT je.value AS tag, m.rowid AS mid "
             f"FROM memory_enrichment e JOIN memories m ON m.id = e.memory_id, "
             f"json_each(e.tags) je {where}{proj}"
         )
@@ -617,6 +620,54 @@ async def fetch_tag_facets(
         logger.debug(f"tag facet fetch failed: {e}")
         return []
     return [{"tag": str(row["tag"]), "count": int(row["count"])} for row in rows]
+
+
+_FACET_FRESH_SECONDS = 60.0
+_FACET_CACHE_MAX_KEYS = 256
+
+_FacetKey = Tuple[Optional[str], int]
+_facet_cache: "WeakKeyDictionary[Any, Dict[_FacetKey, Tuple[float, List[dict]]]]" = (
+    WeakKeyDictionary()
+)
+_facet_refreshes: Dict[Tuple[int, _FacetKey], "asyncio.Task[List[dict]]"] = {}
+
+
+async def fetch_tag_facets_cached(
+    db: Any, project_id: Optional[str] = None, limit: int = 30
+) -> List[dict]:
+    """``fetch_tag_facets`` served stale-while-revalidate.
+
+    The aggregation expands every tag of every memory, so its cost grows with the
+    corpus. A result older than ``_FACET_FRESH_SECONDS`` is still returned at once
+    and refreshed in the background: the next call sees the new counts.
+    """
+    if db is None:
+        return []
+    entries = _facet_cache.setdefault(db, {})
+    key: _FacetKey = (project_id, limit)
+
+    async def _refresh() -> List[dict]:
+        facets = await fetch_tag_facets(db, project_id=project_id, limit=limit)
+        # An empty list can also mean a failed query, so it is never cached.
+        if facets:
+            if key not in entries and len(entries) >= _FACET_CACHE_MAX_KEYS:
+                entries.pop(next(iter(entries)))
+            entries[key] = (time.monotonic(), facets)
+        else:
+            entries.pop(key, None)
+        return facets
+
+    cached = entries.get(key)
+    if cached and time.monotonic() - cached[0] < _FACET_FRESH_SECONDS:
+        return cached[1]
+
+    task_key = (id(db), key)
+    task = _facet_refreshes.get(task_key)
+    if task is None:
+        task = asyncio.create_task(_refresh())
+        _facet_refreshes[task_key] = task
+        task.add_done_callback(lambda _: _facet_refreshes.pop(task_key, None))
+    return cached[1] if cached else await asyncio.shield(task)
 
 
 _CURATABLE_CATEGORIES = (

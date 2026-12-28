@@ -408,7 +408,8 @@ class MemoriesPage extends HTMLElement {
     if (!container) return;
 
     if (this.isLoading && this.page === 0) {
-      container.innerHTML = Array.from({ length: 10 }, () =>
+      container.innerHTML = '<div class="list-loading" role="status"><span class="spinner"></span>Loading memories…</div>'
+        + Array.from({ length: 10 }, () =>
         '<div class="recent-item ml-skeleton"><div class="sk-line" style="width:' + (40 + Math.random() * 50) + '%"></div></div>'
       ).join('');
       return;
@@ -440,6 +441,16 @@ class MemoriesPage extends HTMLElement {
     }
   }
 
+  renderLoadError() {
+    const container = this.querySelector('.mem-list');
+    if (!container) return;
+    container.innerHTML = `
+      <div class="mem-empty">
+        <p>Failed to load memories</p>
+        <button class="mem-retry-btn">Retry</button>
+      </div>`;
+  }
+
   /* ── Footer (count + load more) ─────────────────────────── */
 
   renderFooter() {
@@ -456,7 +467,7 @@ class MemoriesPage extends HTMLElement {
 
     footer.innerHTML = `
       <span class="mem-count">${count} / ${total} results</span>
-      ${this.hasMore ? '<button class="mem-load-more-btn">Load more</button>' : ''}
+      ${this.hasMore ? `<button class="mem-load-more-btn"${this.isLoading ? ' disabled' : ''}>${this.isLoading ? '<span class="spinner"></span>Loading…' : 'Load more'}</button>` : ''}
       <button class="mem-shortcuts-hint" title="Keyboard shortcuts (?)"
         ><kbd>?</kbd> Shortcuts</button>
     `;
@@ -606,7 +617,8 @@ class MemoriesPage extends HTMLElement {
   async loadMemories() {
     try {
       this.isLoading = true;
-      if (this.page === 0) this.renderMemoryList(); // show skeleton
+      if (this.page === 0) this.renderMemoryList(); // show spinner + skeleton
+      else this.renderFooter(); // spinner in the Load more button
 
       const sortBy = this.sortBy === 'recency' ? 'created_at' : this.sortBy;
       const params = {
@@ -670,6 +682,12 @@ class MemoriesPage extends HTMLElement {
       console.error('Failed to load memories:', error);
       this.showToast('Failed to load memories', 'error');
       this.isLoading = false;
+      if (this.page === 0) {
+        this.renderLoadError();
+      } else {
+        this.page--; // let Load more retry the same page
+        this.renderFooter();
+      }
     }
   }
 
@@ -679,7 +697,7 @@ class MemoriesPage extends HTMLElement {
       if (!api) return;
 
       let projectsData;
-      try { projectsData = await api.get('/projects'); } catch { /* ignore */ }
+      try { projectsData = await api.get('/projects', { names_only: true }); } catch { /* ignore */ }
 
       if (!projectsData) {
         try {
@@ -856,8 +874,14 @@ class MemoriesPage extends HTMLElement {
         return;
       }
 
+      if (target.closest('.mem-retry-btn')) {
+        this.loadMemories();
+        return;
+      }
+
       // Load more
       if (target.closest('.mem-load-more-btn')) {
+        if (this.isLoading) return;
         this.page++;
         this.loadMemories();
         return;
@@ -2476,7 +2500,15 @@ style.textContent = `
     color: var(--text-muted);
   }
   .mem-count { font-weight: 500; }
-  .mem-load-more-btn {
+  .mem-load-more-btn .spinner {
+    display: inline-block;
+    width: 12px;
+    height: 12px;
+    margin-right: 0.375rem;
+    vertical-align: -2px;
+  }
+  .mem-load-more-btn:disabled { cursor: progress; }
+  .mem-load-more-btn, .mem-retry-btn {
     padding: 0.375rem 1rem;
     border: 1px solid var(--border-color);
     border-radius: var(--border-radius-sm, 6px);
