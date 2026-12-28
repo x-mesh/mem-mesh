@@ -41,7 +41,7 @@ async def test_effective_pagination_collects_offset_candidates():
         )
 
     service._raw_candidates = AsyncMock(side_effect=candidates)
-    response = await service.search("", limit=5, offset=25)
+    response = await service.search("body", limit=5, offset=25)
     assert len(response.results) == 5
 
 
@@ -339,3 +339,70 @@ async def test_effective_cache_reuses_response_and_bypasses_source_filter(temp_d
     assert service._raw_candidates.await_count == 2
     assert service.cache_manager.get_cached_search.await_count == 2
     assert {item.source for item in filtered.results} == {"left"}
+
+
+async def _browse_fixture(temp_db):
+    """Ids sort opposite to dates, plus one active result covering two memories."""
+    from app.core.services.memory_reconciler import MemoryReconcilerService
+    from tests.test_memory_reconciler import MergeProvider, _add_memory, _FakeEmbedding
+
+    await _add_memory(temp_db, "s1", "The same release requires review.")
+    await _add_memory(temp_db, "s2", "The same release requires review.")
+    service = MemoryReconcilerService(
+        temp_db, embedding_service=_FakeEmbedding(temp_db.embedding_dim)
+    )
+    await service.create_run("reconciler-project", dry_run=False)
+    processed = await service.process_next("worker", MergeProvider())
+    assert processed["status"] == "active"
+    await temp_db.execute(
+        "UPDATE curated_results SET created_at = '2026-03-15T12:00:00Z'"
+    )
+    for i in range(1, 31):
+        await _add_memory(temp_db, f"m{31 - i:02d}", f"Note {i}")
+        await temp_db.execute(
+            "UPDATE memories SET created_at = ? WHERE id = ?",
+            (f"2026-03-{i:02d}T00:00:00Z", f"m{31 - i:02d}"),
+        )
+    return processed["result_id"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("direction", ["desc", "asc"])
+@pytest.mark.parametrize("page_size", [1, 4, 7, 50])
+async def test_browse_with_active_result_is_ordered_across_pages(
+    temp_db, direction, page_size
+):
+    from app.core.services.unified_search import UnifiedSearchService
+
+    result_id = await _browse_fixture(temp_db)
+    service = UnifiedSearchService(temp_db, None)
+    seen = []
+    for offset in range(0, 40, page_size):
+        page = await service.search(
+            "",
+            project_id="reconciler-project",
+            limit=page_size,
+            offset=offset,
+            sort_by="created_at",
+            sort_direction=direction,
+        )
+        assert page.total == 31
+        seen.extend(page.results)
+
+    dates = [item.created_at for item in seen]
+    assert dates == sorted(dates, reverse=direction == "desc")
+    ids = [item.id for item in seen]
+    assert len(ids) == len(set(ids)) == 31
+    assert result_id in ids
+    assert not {"s1", "s2"} & set(ids)
+
+
+@pytest.mark.asyncio
+async def test_browse_with_active_result_honors_sort_column(temp_db):
+    from app.core.services.unified_search import UnifiedSearchService
+
+    await _browse_fixture(temp_db)
+    await temp_db.execute("UPDATE memories SET category = 'bug' WHERE id = 'm07'")
+    service = UnifiedSearchService(temp_db, None)
+    page = await service.search("", limit=1, sort_by="category", sort_direction="asc")
+    assert [item.id for item in page.results] == ["m07"]

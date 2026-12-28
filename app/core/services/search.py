@@ -207,6 +207,8 @@ class SearchService:
                         },
                         limit=limit,
                         offset=offset,
+                        sort_by=sort_by,
+                        sort_direction=sort_direction,
                     )
             except Exception:
                 logger.exception("Effective Reconciler search failed")
