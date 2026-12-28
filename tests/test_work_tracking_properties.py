@@ -29,7 +29,7 @@ def valid_project_id(draw):
             ),
             min_size=1,
             max_size=50,
-        ).filter(lambda x: x and re.match(r"^[a-zA-Z0-9_-]+$", x))
+        ).filter(lambda x: re.match(r"^[a-zA-Z0-9_-]*[a-zA-Z0-9][a-zA-Z0-9_-]*$", x))
     )
 
 

@@ -118,3 +118,48 @@ async def test_delete_accepts_original_spelling(temp_db):
 
     assert await service.delete_project("CSAP") is True
     assert await service.get_project("csap") is None
+
+
+RAW_IDS = ["oci_tools", "OCI-Tools", "oci-tools"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("raw_id", RAW_IDS)
+async def test_pin_and_session_share_the_normalized_project(temp_db, raw_id):
+    from app.core.services.pin import PinService
+    from app.core.services.session import SessionService
+
+    sessions = SessionService(temp_db)
+    pins = PinService(temp_db)
+
+    pin = await pins.create_pin(raw_id, "track the raw id", user_id="u")
+    assert pin.project_id == "oci-tools"
+
+    active = await sessions.get_or_create_active_session(raw_id, "u")
+    assert (active.id, active.project_id) == (pin.session_id, "oci-tools")
+
+    assert [p.id for p in await pins.get_pins(project_id=raw_id)] == [pin.id]
+    assert [p.id for p in await pins.get_pins_by_project(raw_id)] == [pin.id]
+    assert [s.id for s in await sessions.list_sessions(project_id=raw_id)] == [
+        active.id
+    ]
+    stats = await sessions.get_session_statistics(project_id=raw_id)
+    assert stats["total_sessions"] == 1
+
+    context = await sessions.resume_last_session(raw_id, "u")
+    assert (context.session_id, context.project_id) == (active.id, "oci-tools")
+    context, _ = await sessions.resume_with_token_tracking(raw_id, "u")
+    assert context.session_id == active.id
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("raw_id", RAW_IDS)
+async def test_end_session_accepts_a_raw_project_id(temp_db, raw_id, monkeypatch):
+    from app.core.services import session as session_module
+
+    monkeypatch.setattr(session_module, "get_current_user", lambda: "u")
+    sessions = session_module.SessionService(temp_db)
+    active = await sessions.get_or_create_active_session("oci-tools", "u")
+
+    ended = await sessions.end_session_by_project(raw_id, "done")
+    assert (ended.id, ended.status) == (active.id, "completed")

@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- `pin_add`가 `oci_tools`, `OCI-Tools`처럼 정규화되지 않은 `project_id`를 받으면 `FOREIGN KEY constraint failed`로 실패하던 문제를 고쳤다. 프로젝트는 `oci-tools`로 만들면서 세션과 pin에는 받은 이름을 그대로 썼다. pin과 세션의 조회·재개·종료도 메모리와 같은 이름 규칙을 쓴다. 예전에 `RCA-eBPF`처럼 정규화되지 않은 이름으로 저장된 세션과 pin은 업데이트 후 프로젝트 이름으로 조회되지 않는다. 데이터는 남아 있으며, 프로젝트 이름을 정규화된 이름(`rca-e-bpf`)으로 변경하면 다시 조회된다.
+
 ## [1.41.3] - 2026-12-28
 
 ### Added

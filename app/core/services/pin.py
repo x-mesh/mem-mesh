@@ -18,6 +18,7 @@ from app.core.errors import (
     PinNotFoundError,
 )
 from app.core.schemas.pins import PinResponse, PinUpdate
+from app.core.schemas.requests import normalize_project_id
 from app.core.utils.user import get_current_user
 
 logger = logging.getLogger(__name__)
@@ -101,6 +102,7 @@ class PinService:
         Returns:
             PinResponse
         """
+        project_id = normalize_project_id(project_id)
         effective_user_id = user_id or get_current_user()
 
         if not client:
@@ -496,6 +498,7 @@ class PinService:
         order_by_importance: bool = True,
     ) -> List[PinResponse]:
         """프로젝트별 Pin 목록 조회"""
+        project_id = normalize_project_id(project_id)
         query = "SELECT * FROM pins WHERE project_id = ?"
         params = [project_id]
 
@@ -528,6 +531,8 @@ class PinService:
         order_by_importance: bool = True,
     ) -> List[PinResponse]:
         """범용 Pin 목록 조회"""
+        if project_id:
+            project_id = normalize_project_id(project_id)
         query = "SELECT * FROM pins WHERE 1=1"
         params = []
 
