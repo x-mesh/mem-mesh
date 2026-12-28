@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.41.3] - 2026-12-28
+
 ### Added
 
 - 메모리 목록(`/memories`)과 홈의 목록·더보기 버튼에 로딩 spinner를 넣었다. `/memories` 목록을 불러오지 못하면 로딩 표시를 남기지 않고 다시 시도 버튼을 보여준다.
