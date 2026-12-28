@@ -8,6 +8,7 @@ from uuid import uuid4
 
 from app.core.database.base import Database
 from app.core.schemas.pins import PinResponse
+from app.core.schemas.requests import normalize_project_id
 from app.core.schemas.sessions import (
     SessionContext,
     SessionResponse,
@@ -51,6 +52,7 @@ class SessionService:
         Returns:
             SessionResponse
         """
+        project_id = normalize_project_id(project_id)
         effective_user_id = user_id or get_current_user()
 
         # 프로젝트 자동 생성
@@ -218,6 +220,7 @@ class SessionService:
         Returns:
             SessionContext 또는 None
         """
+        project_id = normalize_project_id(project_id)
         effective_user_id = user_id or get_current_user()
 
         # Step 0: stale pin 자동 정리
@@ -557,6 +560,7 @@ class SessionService:
         Returns:
             SessionResponse or None if no active session found
         """
+        project_id = normalize_project_id(project_id)
         effective_user_id = get_current_user()
 
         row = await self.db.fetchone(
@@ -613,6 +617,8 @@ class SessionService:
         limit: int = 20,
     ) -> List[SessionResponse]:
         """세션 목록 조회"""
+        if project_id:
+            project_id = normalize_project_id(project_id)
         query = "SELECT * FROM sessions WHERE 1=1"
         params = []
 
@@ -841,6 +847,7 @@ class SessionService:
                 "estimated_total": int
             }
         """
+        project_id = normalize_project_id(project_id)
         from app.core.services.token_tracker import TokenTracker
 
         # 기존 resume_last_session 호출
@@ -1131,6 +1138,8 @@ class SessionService:
 
         Requirements: 9.1, 9.2, 9.3, 9.4, 9.5
         """
+        if project_id:
+            project_id = normalize_project_id(project_id)
         from app.core.services.token_tracker import TokenTracker
 
         # 기본 쿼리 구성
