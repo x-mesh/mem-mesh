@@ -406,3 +406,59 @@ async def test_browse_with_active_result_honors_sort_column(temp_db):
     service = UnifiedSearchService(temp_db, None)
     page = await service.search("", limit=1, sort_by="category", sort_direction="asc")
     assert [item.id for item in page.results] == ["m07"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("query", ["", " "])
+async def test_browse_with_active_result_applies_date_range(temp_db, query):
+    from app.core.services.unified_search import UnifiedSearchService
+
+    result_id = await _browse_fixture(temp_db)
+    service = UnifiedSearchService(temp_db, None)
+    page = await service.search(
+        query,
+        limit=50,
+        date_from="2026-03-14",
+        date_to="2026-03-16",
+        temporal_mode="filter",
+    )
+    assert [item.id for item in page.results] == ["m15", result_id, "m16", "m17"]
+    assert page.total == 4
+
+
+@pytest.mark.asyncio
+async def test_browse_with_active_result_applies_time_range(temp_db):
+    from datetime import datetime, timezone
+
+    from app.core.services.unified_search import UnifiedSearchService
+
+    await _browse_fixture(temp_db)
+    await temp_db.execute("UPDATE memories SET created_at = '2020-01-01T00:00:00Z'")
+    await temp_db.execute(
+        "UPDATE memories SET created_at = ? WHERE id = 'm07'",
+        (datetime.now(timezone.utc).isoformat(),),
+    )
+    await temp_db.execute("UPDATE curated_results SET status = 'active'")
+    service = UnifiedSearchService(temp_db, None)
+    page = await service.search("", time_range="today", temporal_mode="filter")
+    assert [item.id for item in page.results] == ["m07"]
+
+
+@pytest.mark.asyncio
+async def test_query_date_range_does_not_change_cached_results(temp_db):
+    from app.core.services.unified_search import UnifiedSearchService
+
+    await _browse_fixture(temp_db)
+    service = UnifiedSearchService(temp_db, None)
+    everything = await service.search("Note", limit=50)
+    scores = [item.similarity_score for item in everything.results]
+    assert len(scores) == 30
+
+    ranged = await service.search(
+        "Note", limit=50, date_from="2026-03-30", temporal_mode="filter"
+    )
+    assert [item.id for item in ranged.results] == ["m01"]
+    await service.search("Note", limit=50, temporal_mode="decay")
+
+    again = await service.search("Note", limit=50)
+    assert [item.similarity_score for item in again.results] == scores

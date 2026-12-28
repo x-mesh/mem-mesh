@@ -361,7 +361,7 @@ class UnifiedSearchService:
                         "starred_only": starred_only,
                         "search_mode": search_mode,
                     }
-                    return await self.effective_read.search(
+                    response = await self.effective_read.search(
                         query=query,
                         filters={
                             key: value
@@ -373,6 +373,19 @@ class UnifiedSearchService:
                         sort_by=sort_by,
                         sort_direction=sort_direction,
                     )
+                    if response.results and (
+                        time_range or date_from or date_to or temporal_mode == "decay"
+                    ):
+                        # The response may be the cached object, and temporal
+                        # modes rewrite its results and scores in place.
+                        response = self._apply_temporal(
+                            response.model_copy(deep=True),
+                            time_range,
+                            date_from,
+                            date_to,
+                            temporal_mode,
+                        )
+                    return response
             except Exception:
                 logger.exception("Effective Reconciler search failed")
 
