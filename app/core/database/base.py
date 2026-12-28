@@ -546,12 +546,17 @@ class Database:
                         base_query += " AND " + _pcond
                         params.extend(_pp)
                 if filters.get("category"):
-                    _cond, _cp = category_filter_clause(filters["category"])
+                    # Unary + keeps the planner off the single-column index,
+                    # which would look up `status` in the table for each row
+                    # instead of scanning idx_memories_list_cover.
+                    _cond, _cp = category_filter_clause(
+                        filters["category"], column="+category"
+                    )
                     if _cond:
                         base_query += " AND " + _cond
                         params.extend(_cp)
                 if filters.get("source"):
-                    base_query += " AND source = ?"
+                    base_query += " AND +source = ?"
                     params.append(filters["source"])
                 if filters.get("tag"):
                     _tc, _tp = await self._tag_filter_sql(filters["tag"])

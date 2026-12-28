@@ -316,6 +316,7 @@ class DashboardPage extends HTMLElement {
 
   async loadData() {
     this.isLoading = true;
+    if (this.memories.length === 0) this.renderMemoryList();
     try {
       const api = window.app?.apiClient;
       if (!api) return;
@@ -356,6 +357,12 @@ class DashboardPage extends HTMLElement {
   }
 
   async loadMore() {
+    if (this.isLoading) return;
+    const btn = this.querySelector('.load-more-btn');
+    if (btn) {
+      btn.disabled = true;
+      btn.innerHTML = '<span class="spinner"></span>Loading…';
+    }
     this.page++;
     await this.loadData();
   }
@@ -596,7 +603,8 @@ class DashboardPage extends HTMLElement {
     if (!el) return;
 
     if (this.isLoading && this.memories.length === 0) {
-      el.innerHTML = Array.from({ length: 8 }, () =>
+      el.innerHTML = '<div class="list-loading" role="status"><span class="spinner"></span>Loading memories…</div>'
+        + Array.from({ length: 8 }, () =>
         '<div class="recent-item ml-skeleton"><span class="sk-line"></span></div>'
       ).join('');
       return;

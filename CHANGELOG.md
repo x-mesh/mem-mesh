@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- 메모리 목록(`/memories`)과 홈의 목록·더보기 버튼에 로딩 spinner를 넣었다. `/memories` 목록을 불러오지 못하면 로딩 표시를 남기지 않고 다시 시도 버튼을 보여준다.
+- `GET /api/projects?names_only=true`는 프로젝트의 id·이름·메모리 수만 반환한다.
+
+### Changed
+
+- 태그 목록(`GET /api/memories/tags`)은 60초가 지난 집계를 먼저 반환하고 백그라운드에서 갱신한다.
+
+### Fixed
+
+- 메모리가 많을수록 목록이 느려지던 문제를 고쳤다. 목록 요청마다 전체 개수를 세면서 임베딩이 든 행을 모두 읽었다. 개수와 프로젝트별 집계는 새 커버링 인덱스만 읽는다. 업데이트 후 첫 시작 때 인덱스 두 개를 만든다.
+
 ## [1.41.2] - 2026-12-23
 
 ### Fixed

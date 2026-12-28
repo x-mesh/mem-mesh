@@ -75,12 +75,16 @@ async def get_daily_counts(
 
 
 @router.get("/projects")
-async def get_projects(service: StatsService = Depends(get_stats_service)):
+async def get_projects(
+    names_only: bool = False,
+    service: StatsService = Depends(get_stats_service),
+):
     """
     Get project list with detailed statistics.
 
     Returns aggregated results from SQL GROUP BY for efficiency.
     Does not download all memories, only returns aggregated results.
+    names_only=true returns id, name and memory_count only, for filter pickers.
 
     Returns:
         - projects: List of project details
@@ -88,7 +92,11 @@ async def get_projects(service: StatsService = Depends(get_stats_service)):
         - total_memories: Total number of memories
     """
     try:
-        projects = await service.get_projects_detail()
+        projects = (
+            await service.get_project_names()
+            if names_only
+            else await service.get_projects_detail()
+        )
 
         total_memories = sum(p["memory_count"] for p in projects)
 

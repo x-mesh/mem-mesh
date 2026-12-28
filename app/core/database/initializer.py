@@ -386,6 +386,14 @@ class DatabaseInitializer:
             # so indexing only them keeps this tiny while serving `starred_only`.
             "CREATE INDEX IF NOT EXISTS idx_memories_starred ON memories(is_starred) "
             "WHERE is_starred = 1",
+            # Covering index for list totals and per-project aggregates. A total
+            # counts every matching row; without `status` in an index SQLite reads
+            # each row with its embedding BLOB (prod, 62k rows / 2.6GB: 4.1s cold).
+            "CREATE INDEX IF NOT EXISTS idx_memories_list_cover ON memories("
+            "project_id, category, status, source, created_at, content_bytes)",
+            # Tag aggregation expands every row's tags; this keeps it off the table.
+            "CREATE INDEX IF NOT EXISTS idx_memories_project_tags "
+            "ON memories(project_id, tags)",
         ]
 
         # Work tracking indexes

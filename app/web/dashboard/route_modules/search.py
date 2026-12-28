@@ -16,7 +16,7 @@ from app.core.services.recall import (
     attach_enrichment_to_results,
     fetch_curation_candidates,
     fetch_lessons,
-    fetch_tag_facets,
+    fetch_tag_facets_cached,
 )
 from app.core.services.unified_search import UnifiedSearchService
 
@@ -45,7 +45,7 @@ async def memory_tag_facets(
     """Top topic tags (enrichment + source) with counts, for facet navigation."""
     pid = normalize_project_id(project_id, strict=False) if project_id else None
     try:
-        facets = await fetch_tag_facets(db, project_id=pid, limit=limit)
+        facets = await fetch_tag_facets_cached(db, project_id=pid, limit=limit)
     except Exception as exc:
         logger.error(f"tag facets failed: {exc}")
         raise HTTPException(status_code=500, detail=str(exc))
