@@ -462,3 +462,31 @@ async def test_query_date_range_does_not_change_cached_results(temp_db):
 
     again = await service.search("Note", limit=50)
     assert [item.similarity_score for item in again.results] == scores
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("page_size", [1, 3, 5])
+async def test_browse_date_range_pages_to_the_end_with_active_result(
+    temp_db, page_size
+):
+    from app.core.services.unified_search import UnifiedSearchService
+
+    result_id = await _browse_fixture(temp_db)
+    # Covered sources inside the range must be neither listed nor counted.
+    await temp_db.execute(
+        "UPDATE curated_results SET created_at = '2026-03-12T12:00:00Z'"
+    )
+    service = UnifiedSearchService(temp_db, None)
+    seen = []
+    for offset in range(0, 12, page_size):
+        page = await service.search(
+            "",
+            limit=page_size,
+            offset=offset,
+            date_from="2026-03-10",
+            date_to="2026-03-17",
+            temporal_mode="filter",
+        )
+        assert page.total == 9
+        seen.extend(item.id for item in page.results)
+    assert seen == ["m14", "m15", "m16", "m17", "m18", result_id, "m19", "m20", "m21"]

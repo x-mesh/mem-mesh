@@ -18,7 +18,7 @@ import re
 import sqlite3
 import time
 from datetime import datetime, timedelta, timezone
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, Union
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple, Union
 
 if TYPE_CHECKING:
     from .search_quality import SearchIntent
@@ -348,6 +348,16 @@ class UnifiedSearchService:
                     if id_response is not None:
                         return id_response
 
+        # Without a query the page is cut by SQL, so a date filter must be part of
+        # that SQL: filtering afterwards drops rows from the page and hides the
+        # rows behind it.
+        created_range = None
+        if not query and temporal_mode == "filter":
+            created_range = self._created_range(time_range, date_from, date_to)
+        apply_temporal = created_range is None and bool(
+            time_range or date_from or date_to or temporal_mode == "decay"
+        )
+
         if read_view == "effective":
             try:
                 active = await self.effective_read._active_results(project_scope)
@@ -372,10 +382,9 @@ class UnifiedSearchService:
                         offset=offset,
                         sort_by=sort_by,
                         sort_direction=sort_direction,
+                        created_range=created_range,
                     )
-                    if response.results and (
-                        time_range or date_from or date_to or temporal_mode == "decay"
-                    ):
+                    if response.results and apply_temporal:
                         # The response may be the cached object, and temporal
                         # modes rewrite its results and scores in place.
                         response = self._apply_temporal(
@@ -455,6 +464,8 @@ class UnifiedSearchService:
             filters["anchored_path"] = anchored_path
         if starred_only:
             filters["starred_only"] = True
+        if created_range:
+            filters["created_range"] = created_range
 
         # Check if query is empty (to decide whether to skip post-processing)
         is_empty_query = not query.strip()
@@ -465,10 +476,8 @@ class UnifiedSearchService:
             result = await self._get_recent_memories(
                 filters, limit, offset, sort_by, sort_direction
             )
-            # Apply temporal filter even for empty query
-            if result.results and (
-                time_range or date_from or date_to or temporal_mode == "decay"
-            ):
+            # boost/decay reorder the page; filter mode already ran in SQL
+            if result.results and apply_temporal:
                 result = self._apply_temporal(
                     result, time_range, date_from, date_to, temporal_mode
                 )
@@ -1601,6 +1610,29 @@ class UnifiedSearchService:
                 pass
 
         return (dt_from, dt_to)
+
+    def _created_range(
+        self,
+        time_range: Optional[str],
+        date_from: Optional[str],
+        date_to: Optional[str],
+    ) -> Optional[Tuple[Optional[str], Optional[str]]]:
+        """Resolved range as half-open ``[start, end)`` UTC ISO strings."""
+        dt_from, dt_to = self._resolve_time_range(time_range, date_from, date_to)
+        if dt_from is None and dt_to is None:
+            return None
+
+        def bound(value: Optional[datetime]) -> Optional[str]:
+            if value is None:
+                return None
+            # A bare date also sorts correctly against date-only created_at.
+            text = value.replace(tzinfo=None).isoformat()
+            return text.removesuffix("T00:00:00")
+
+        # The resolved end is inclusive to the second. 9999-12-31 is a common "no
+        # end" value, and adding to it overflows datetime.
+        end = dt_to + timedelta(seconds=1) if dt_to and dt_to.year < 9999 else None
+        return bound(dt_from), bound(end)
 
     @staticmethod
     def _parse_created_at(created_at_str: Optional[str]) -> Optional[datetime]:

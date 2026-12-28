@@ -49,6 +49,8 @@ async def _add(db, mid, *, project_id="p", category="bug", status="canonical", t
         {"category": ["bug", "idea"]},
         {"source": "test"},
         {"project_id": "p", "category": "bug", "source": "test"},
+        {"created_range": ("2026-01-01", "2026-02-01")},
+        {"project_id": "p", "created_range": ("2026-01-01", None)},
     ],
 )
 async def test_count_uses_covering_index(db, monkeypatch, filters):
@@ -190,3 +192,86 @@ process.exit(0);
         text=True,
     )
     assert result.returncode == 0, result.stderr
+
+
+async def _page_through(service, *, page_size, **params):
+    seen = []
+    while True:
+        page = await service.search(
+            "",
+            limit=page_size,
+            offset=len(seen),
+            sort_by="created_at",
+            temporal_mode="filter",
+            **params,
+        )
+        seen.extend(page.results)
+        # Same rule as the /memories page: Load more shows while this holds.
+        if not page.results or len(seen) >= page.total:
+            return [item.id for item in seen], page.total
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("direction", ["desc", "asc"])
+async def test_date_range_pages_to_the_end(db, direction):
+    from app.core.services.unified_search import UnifiedSearchService
+
+    for day in range(1, 31):
+        await _add(db, f"d{day:02d}")
+        await db.execute(
+            "UPDATE memories SET created_at = ? WHERE id = ?",
+            (f"2026-03-{day:02d}T23:59:59.500000Z", f"d{day:02d}"),
+        )
+    ids, total = await _page_through(
+        UnifiedSearchService(db, None),
+        page_size=4,
+        date_from="2026-03-05",
+        date_to="2026-03-20",
+        sort_direction=direction,
+    )
+    expected = [f"d{day:02d}" for day in range(5, 21)]
+    assert ids == (expected if direction == "asc" else expected[::-1])
+    assert total == 16
+
+
+@pytest.mark.asyncio
+async def test_time_range_pages_to_the_end_in_any_sort(db):
+    from datetime import datetime, timedelta, timezone
+
+    from app.core.services.unified_search import UnifiedSearchService
+
+    now = datetime.now(timezone.utc)
+    for i in range(12):
+        await _add(db, f"n{i:02d}", category="task")
+        await _add(db, f"o{i:02d}", category="bug")
+        for prefix, age in (("n", timedelta(minutes=i)), ("o", timedelta(days=5))):
+            stamp = (now - age).isoformat().replace("+00:00", "Z")
+            await db.execute(
+                "UPDATE memories SET created_at = ? WHERE id = ?",
+                (stamp, f"{prefix}{i:02d}"),
+            )
+    service = UnifiedSearchService(db, None)
+    ids, total = await _page_through(service, page_size=5, time_range="today")
+    assert ids == [f"n{i:02d}" for i in range(12)]
+    assert total == 12
+
+    page = await service.search(
+        "",
+        limit=5,
+        sort_by="category",
+        sort_direction="asc",
+        time_range="today",
+        temporal_mode="filter",
+    )
+    assert len(page.results) == 5
+
+
+@pytest.mark.asyncio
+async def test_far_future_end_date_means_no_upper_bound(db):
+    from app.core.services.unified_search import UnifiedSearchService
+
+    await _add(db, "a")
+    page = await UnifiedSearchService(db, None).search(
+        "", date_to="9999-12-31", temporal_mode="filter"
+    )
+    assert [item.id for item in page.results] == ["a"]

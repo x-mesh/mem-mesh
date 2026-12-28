@@ -7,9 +7,14 @@ import json
 import logging
 import re
 from datetime import datetime, timezone
-from typing import Any, Dict, Iterable, List, Optional, Sequence, Set
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
-from ..database.base import Database, anchored_path_filter_clause, value_filter_clause
+from ..database.base import (
+    Database,
+    anchored_path_filter_clause,
+    created_range_clause,
+    value_filter_clause,
+)
 from ..schemas.responses import RelatedMemory, SearchResponse, SearchResult
 from .cache_manager import get_cache_manager
 
@@ -487,6 +492,7 @@ class EffectiveReadService:
         offset: int,
         sort_by: str,
         sort_direction: str,
+        created_range: Optional[Tuple[Optional[str], Optional[str]]] = None,
     ) -> SearchResponse:
         """List effective documents in column order, for a query-less request.
 
@@ -502,26 +508,46 @@ class EffectiveReadService:
             return (value is not None, str(value or ""))
 
         curated = await self.search_curated("", None, filters, limit=None)
+        # A covered source stays hidden even when its derived document falls
+        # outside the range, so the range never reaches raw_exclusion.
         excluded = sorted(await self.raw_exclusion(filters))
+        excluded_marks = ",".join("?" for _ in excluded)
         conditions, params = self._raw_conditions(filters)
-        count = await self.db.fetchone(
-            "SELECT COUNT(*) AS total FROM memories m WHERE "
-            + " AND ".join(conditions),
-            tuple(params),
+        where = " AND ".join(conditions)
+        range_sql = ""
+        if created_range:
+            start, end = created_range
+            curated = [
+                item
+                for item in curated
+                if (not start or item.created_at >= start)
+                and (not end or item.created_at < end)
+            ]
+            range_sql, range_params = created_range_clause(
+                created_range, "m.created_at"
+            )
+            params.extend(range_params)
+
+        # Counting the excluded rows separately keeps the full count on the
+        # covering index, which has no id column.
+        count_sql = (
+            f"SELECT COUNT(*) AS total FROM memories m WHERE {where}"
+            + range_sql.replace("m.created_at", "+m.created_at")
         )
-        # raw_exclusion only returns ids that match the filters, so subtracting
-        # them is exact and keeps the count on the covering index.
-        total = int(count["total"]) - len(excluded) + len(curated)
+        count = await self.db.fetchone(count_sql, tuple(params))
+        total = int(count["total"]) + len(curated)
+        if excluded:
+            hidden = await self.db.fetchone(
+                f"{count_sql} AND m.id IN ({excluded_marks})", (*params, *excluded)
+            )
+            total -= int(hidden["total"])
 
         # At most len(curated) derived documents can sit before the page, so its
         # canonical rows start no earlier than this.
         raw_offset = max(0, offset - len(curated))
-        if excluded:
-            placeholders = ",".join("?" for _ in excluded)
-            conditions.append(f"m.id NOT IN ({placeholders})")
+        not_excluded = f" AND m.id NOT IN ({excluded_marks})" if excluded else ""
         rows = await self.db.fetchall(
-            "SELECT m.* FROM memories m WHERE "
-            + " AND ".join(conditions)
+            f"SELECT m.* FROM memories m WHERE {where}{range_sql}{not_excluded}"
             + f" ORDER BY m.{column} {'DESC' if descending else 'ASC'}, m.id"
             + " LIMIT ? OFFSET ?",
             (*params, *excluded, offset + limit - raw_offset, raw_offset),
@@ -661,16 +687,20 @@ class EffectiveReadService:
         query_embedding: Any = None,
         sort_by: str = "created_at",
         sort_direction: str = "desc",
+        created_range: Optional[Tuple[Optional[str], Optional[str]]] = None,
     ) -> SearchResponse:
         """Search derived and uncovered canonical rows before applying top-k.
 
-        ``sort_by`` and ``sort_direction`` apply only without a query.
+        ``sort_by``, ``sort_direction`` and ``created_range`` apply only without a
+        query.
         """
 
         filters = filters or {}
         await self._revalidate_active_results(filters.get("project_id"))
         if not query.strip():
-            return await self._browse(filters, limit, offset, sort_by, sort_direction)
+            return await self._browse(
+                filters, limit, offset, sort_by, sort_direction, created_range
+            )
         revision = await self.get_read_revision()
         cache_category = filters.get("category")
         if isinstance(cache_category, (list, tuple, set)):

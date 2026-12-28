@@ -58,6 +58,7 @@ __all__ = [
     "category_filter_clause",
     "value_filter_clause",
     "anchored_path_filter_clause",
+    "created_range_clause",
 ]
 
 
@@ -79,6 +80,24 @@ def value_filter_clause(value, column: str):
         placeholders = ",".join("?" * len(values))
         return f"{column} IN ({placeholders})", list(values)
     return f"{column} = ?", [value]
+
+
+def created_range_clause(
+    created_range: Tuple[Optional[str], Optional[str]], column: str = "created_at"
+) -> Tuple[str, List[str]]:
+    """AND-clauses for a half-open ``[start, end)`` range of ISO UTC strings.
+
+    created_at is stored as UTC ISO text, so string order is time order.
+    """
+    start, end = created_range
+    sql, params = "", []
+    if start:
+        sql += f" AND {column} >= ?"
+        params.append(start)
+    if end:
+        sql += f" AND {column} < ?"
+        params.append(end)
+    return sql, params
 
 
 def category_filter_clause(cat, column: str = "category"):
@@ -495,6 +514,12 @@ class Database:
                         params.extend(_cp)
                 if filters.get("starred_only"):
                     base_query += " AND is_starred = 1"
+                if filters.get("created_range"):
+                    _cond, _cp = created_range_clause(
+                        filters["created_range"], column="created_at"
+                    )
+                    base_query += _cond
+                    params.extend(_cp)
 
             valid_sort_columns = [
                 "created_at",
@@ -569,6 +594,12 @@ class Database:
                         params.extend(_cp)
                 if filters.get("starred_only"):
                     base_query += " AND is_starred = 1"
+                if filters.get("created_range"):
+                    _cond, _cp = created_range_clause(
+                        filters["created_range"], column="+created_at"
+                    )
+                    base_query += _cond
+                    params.extend(_cp)
 
             result = await self.fetchone(base_query, tuple(params))
             return result["count"] if result else 0
