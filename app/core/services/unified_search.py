@@ -270,6 +270,7 @@ class UnifiedSearchService:
         anchored_path: Optional[str] = None,
         starred_only: bool = False,
         read_view: str = "effective",
+        recent_fallback: bool = True,
     ) -> SearchResponse:
         """
         통합 검색 수행
@@ -293,6 +294,8 @@ class UnifiedSearchService:
             temporal_mode: 시간 모드 (filter/boost/decay)
             anchored_path: anchors.file_paths 프리픽스 필터 (repo 상대 경로)
             starred_only: True면 별표된 메모리만 반환
+            recent_fallback: False면 벡터 후보가 없을 때 질의와 무관한 최근
+                메모리로 채우지 않는다 (텍스트 일치 결과는 그대로 반환)
 
         Returns:
             SearchResponse: 검색 결과
@@ -371,13 +374,16 @@ class UnifiedSearchService:
                         "starred_only": starred_only,
                         "search_mode": search_mode,
                     }
+                    effective_filters = {
+                        key: value
+                        for key, value in filters.items()
+                        if value is not None and value is not False
+                    }
+                    if not recent_fallback:
+                        effective_filters["recent_fallback"] = False
                     response = await self.effective_read.search(
                         query=query,
-                        filters={
-                            key: value
-                            for key, value in filters.items()
-                            if value is not None and value is not False
-                        },
+                        filters=effective_filters,
                         limit=limit,
                         offset=offset,
                         sort_by=sort_by,
@@ -427,7 +433,14 @@ class UnifiedSearchService:
         # 3. Check cache (only when offset=0). anchored_path is not part of the
         # cache key — a filtered query must never read (or seed) the unfiltered
         # entry, so the cache is bypassed entirely for anchored searches.
-        if offset == 0 and query and not anchored_path and not starred_only:
+        # recent_fallback=False is likewise absent from the key.
+        if (
+            offset == 0
+            and query
+            and not anchored_path
+            and not starred_only
+            and recent_fallback
+        ):
             cached_results = await self.cache_manager.get_cached_search(
                 query=expanded_query,
                 project_id=cache_project,
@@ -464,6 +477,8 @@ class UnifiedSearchService:
             filters["anchored_path"] = anchored_path
         if starred_only:
             filters["starred_only"] = True
+        if not recent_fallback:
+            filters["recent_fallback"] = False
         if created_range:
             filters["created_range"] = created_range
 
@@ -563,6 +578,7 @@ class UnifiedSearchService:
             and result.results
             and not anchored_path
             and not starred_only
+            and recent_fallback
         ):
             await self.cache_manager.cache_search_results(
                 query=expanded_query,

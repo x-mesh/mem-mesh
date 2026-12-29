@@ -318,6 +318,29 @@ class HookService:
         )
         return bool(row and row["c"])
 
+    async def get_answers_in_context(self, ide_session_id: str) -> list[str]:
+        """Answers this session gave that its context window still holds.
+
+        A repeated SessionStart means the context was compacted, so only answers
+        recorded after the latest one count. A plain resume also repeats it; that
+        errs towards treating an answer as gone.
+        """
+        if not ide_session_id:
+            return []
+        rows = await self.db.fetchall(
+            """
+            SELECT assistant_message FROM hook_events
+            WHERE ide_session_id = ?
+              AND event_name IN ('Stop', 'SubagentStop')
+              AND assistant_message IS NOT NULL AND assistant_message != ''
+              AND turn_index > COALESCE(
+                  (SELECT MAX(turn_index) FROM hook_events
+                   WHERE ide_session_id = ? AND event_name = 'SessionStart'), -1)
+            """,
+            (ide_session_id, ide_session_id),
+        )
+        return [row["assistant_message"] for row in rows]
+
     async def reports_own_save(
         self, ide_session_id: str, project_id: str, message: str
     ) -> bool:

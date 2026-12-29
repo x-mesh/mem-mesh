@@ -92,6 +92,8 @@ _JOB_PROMPT_MIN_OTHER_SESSIONS = 2
 _JOB_PROMPT_WINDOW = timedelta(days=3)
 
 _MAX_CONTENT = 9500
+_MIN_ANSWER_CHARS = 50
+_ANSWER_OPENING_CHARS = 200
 _SEARCH_KEYWORDS = (
     "이전",
     "지난",
@@ -223,6 +225,28 @@ def _render_json_answer(content: str) -> str:
             return content[: idx + len(_ANSWER_SPLIT)] + rendered
         idx = content.find(_ANSWER_SPLIT, idx + 1)
     return content
+
+
+def _without_own_answers(memories: list, answers: list[str]) -> list:
+    """Drop memories that hold one of ``answers`` as a hook save stored it.
+
+    A saved memory has no session id, so the answer's opening text identifies
+    it. The save rewrites JSON envelopes and masks secrets, so the same steps
+    run here before the comparison.
+    """
+    openings = set()
+    for answer in answers:
+        if len(answer) < _MIN_ANSWER_CHARS:
+            continue
+        saved = redact_secrets(_render_json_answer(answer))
+        openings.add("".join(saved[:_ANSWER_OPENING_CHARS].split()))
+    openings.discard("")
+    kept = []
+    for memory in memories:
+        text = "".join((getattr(memory, "content", "") or "").split())
+        if not any(opening in text for opening in openings):
+            kept.append(memory)
+    return kept
 
 
 def _ok(status: str) -> Response:
@@ -757,6 +781,7 @@ async def user_prompt_submit(
                     sort_direction="desc",
                     recency_weight=0.0,
                     search_mode="hybrid",
+                    recent_fallback=False,
                 )
                 results = getattr(result, "results", None) or []
                 relevant = [
@@ -764,6 +789,14 @@ async def user_prompt_submit(
                     for r in results
                     if (getattr(r, "similarity_score", 0) or 0) > threshold
                 ]
+                if relevant and ide_session_id:
+                    try:
+                        relevant = _without_own_answers(
+                            relevant,
+                            await hook_service.get_answers_in_context(ide_session_id),
+                        )
+                    except Exception as e:  # noqa: BLE001
+                        logger.warning(f"own-answer lookup failed: {e}")
                 if relevant:
                     # SearchResult 객체를 공유 포맷터(recall.render_memory_lines)로
                     # 넘긴다: 정규화(SearchResult→dict) → enrichment 배치 병합 →
@@ -1161,7 +1194,7 @@ async def stop(
         except Exception as e:  # noqa: BLE001 — a hook must never raise into the caller
             logger.warning(f"injected-memory judge call failed: {e}")
 
-    if len(message) < 50:
+    if len(message) < _MIN_ANSWER_CHARS:
         return _ok("stop: skip (message too short)")
     if _save_marker_present(message):
         return _ok("stop: skip (already saved via MCP)")

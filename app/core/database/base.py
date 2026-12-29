@@ -406,6 +406,9 @@ class Database:
                     f"Vector search failed: {e}, falling back to text search"
                 )
 
+        if filters and not filters.get("recent_fallback", True):
+            return []
+
         logger.info("Using fallback text search (vector search not available)")
         return await self._fallback_search(limit, filters)
 
