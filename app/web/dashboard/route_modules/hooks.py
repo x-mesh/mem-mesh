@@ -91,6 +91,16 @@ _JOB_PROMPT_MIN_CHARS = 200
 _JOB_PROMPT_MIN_OTHER_SESSIONS = 2
 _JOB_PROMPT_WINDOW = timedelta(days=3)
 
+# "고쳐" / "응 커밋하고 PR 올려줘": an instruction this short names no subject, so
+# the saved pair also carries the answer it replies to. In two weeks of prompts
+# (2026-12) most up to 20 chars were of this kind; longer ones named their
+# subject. Answers open with the finding and close with the question or options.
+_SHORT_INSTRUCTION_MAX_CHARS = 20
+_PREVIOUS_ANSWER_HEAD_CHARS = 400
+_PREVIOUS_ANSWER_TAIL_CHARS = 200
+# The Pin Gate marker many answers end with; it would fill the closing excerpt.
+_PIN_MARKER_RE = re.compile(r"^(?:No pin created|Pin\b).*$", re.MULTILINE)
+
 _MAX_CONTENT = 9500
 _SEARCH_KEYWORDS = (
     "이전",
@@ -223,6 +233,22 @@ def _render_json_answer(content: str) -> str:
             return content[: idx + len(_ANSWER_SPLIT)] + rendered
         idx = content.find(_ANSWER_SPLIT, idx + 1)
     return content
+
+
+def _previous_answer_excerpt(answer: Optional[str]) -> Optional[str]:
+    """The opening and closing of the previous answer, or None if unusable.
+
+    Blank lines are collapsed so the excerpt cannot contain ``_ANSWER_SPLIT``.
+    """
+    if not answer or _is_noise(answer):
+        return None
+    text = _structured_json_to_markdown(answer) or answer
+    text = re.sub(r"\n\s*\n", "\n", _PIN_MARKER_RE.sub("", text)).strip()
+    if len(text) > _PREVIOUS_ANSWER_HEAD_CHARS + _PREVIOUS_ANSWER_TAIL_CHARS:
+        head = text[:_PREVIOUS_ANSWER_HEAD_CHARS].rstrip()
+        tail = text[-_PREVIOUS_ANSWER_TAIL_CHARS:].lstrip()
+        text = f"{head} … {tail}"
+    return text or None
 
 
 def _ok(status: str) -> Response:
@@ -1129,7 +1155,8 @@ async def stop(
 
     The Q is paired from the event stream (the last recorded prompt for this
     session) so the saved memory keeps its question context without reading
-    the transcript file.
+    the transcript file. A short instruction also brings an excerpt of the
+    answer it replies to.
     """
     if payload.stop_hook_active:
         return _ok("stop: skip (stop_hook_active)")
@@ -1206,7 +1233,19 @@ async def stop(
 
     content = message
     if question and not _is_noise(question):
-        content = f"Q: {question[:500]}\n\nA: {message[:_MAX_CONTENT]}"
+        context = ""
+        if ide_session_id and len(question.strip()) <= _SHORT_INSTRUCTION_MAX_CHARS:
+            try:
+                excerpt = _previous_answer_excerpt(
+                    await hook_service.get_previous_answer(
+                        ide_session_id, before=payload.hook_fired_at
+                    )
+                )
+                if excerpt:
+                    context = f"\n\n직전 답변: {excerpt}"
+            except Exception as e:  # noqa: BLE001 — hooks must not break the session
+                logger.warning(f"previous-answer lookup failed: {e}")
+        content = f"Q: {question[:500]}{context}{_ANSWER_SPLIT}{message[:_MAX_CONTENT]}"
 
     background_tasks.add_task(
         _save_memory,
