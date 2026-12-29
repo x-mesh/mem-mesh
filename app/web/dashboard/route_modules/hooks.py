@@ -91,7 +91,19 @@ _JOB_PROMPT_MIN_CHARS = 200
 _JOB_PROMPT_MIN_OTHER_SESSIONS = 2
 _JOB_PROMPT_WINDOW = timedelta(days=3)
 
+# "고쳐" / "응 커밋하고 PR 올려줘": an instruction this short names no subject, so
+# the saved pair also carries the answer it replies to. In two weeks of prompts
+# (2026-12) most up to 20 chars were of this kind; longer ones named their
+# subject. Answers open with the finding and close with the question or options.
+_SHORT_INSTRUCTION_MAX_CHARS = 20
+_PREVIOUS_ANSWER_HEAD_CHARS = 400
+_PREVIOUS_ANSWER_TAIL_CHARS = 200
+# The Pin Gate marker many answers end with; it would fill the closing excerpt.
+_PIN_MARKER_RE = re.compile(r"^(?:No pin created|Pin\b).*$", re.MULTILINE)
+
 _MAX_CONTENT = 9500
+_MIN_ANSWER_CHARS = 50
+_ANSWER_OPENING_CHARS = 200
 _SEARCH_KEYWORDS = (
     "이전",
     "지난",
@@ -223,6 +235,44 @@ def _render_json_answer(content: str) -> str:
             return content[: idx + len(_ANSWER_SPLIT)] + rendered
         idx = content.find(_ANSWER_SPLIT, idx + 1)
     return content
+
+
+def _without_own_answers(memories: list, answers: list[str]) -> list:
+    """Drop memories that hold one of ``answers`` as a hook save stored it.
+
+    A saved memory has no session id, so the answer's opening text identifies
+    it. The save rewrites JSON envelopes and masks secrets, so the same steps
+    run here before the comparison.
+    """
+    openings = set()
+    for answer in answers:
+        if len(answer) < _MIN_ANSWER_CHARS:
+            continue
+        saved = redact_secrets(_render_json_answer(answer))
+        openings.add("".join(saved[:_ANSWER_OPENING_CHARS].split()))
+    openings.discard("")
+    kept = []
+    for memory in memories:
+        text = "".join((getattr(memory, "content", "") or "").split())
+        if not any(opening in text for opening in openings):
+            kept.append(memory)
+    return kept
+
+
+def _previous_answer_excerpt(answer: Optional[str]) -> Optional[str]:
+    """The opening and closing of the previous answer, or None if unusable.
+
+    Blank lines are collapsed so the excerpt cannot contain ``_ANSWER_SPLIT``.
+    """
+    if not answer or _is_noise(answer):
+        return None
+    text = _structured_json_to_markdown(answer) or answer
+    text = re.sub(r"\n\s*\n", "\n", _PIN_MARKER_RE.sub("", text)).strip()
+    if len(text) > _PREVIOUS_ANSWER_HEAD_CHARS + _PREVIOUS_ANSWER_TAIL_CHARS:
+        head = text[:_PREVIOUS_ANSWER_HEAD_CHARS].rstrip()
+        tail = text[-_PREVIOUS_ANSWER_TAIL_CHARS:].lstrip()
+        text = f"{head} … {tail}"
+    return text or None
 
 
 def _ok(status: str) -> Response:
@@ -757,6 +807,7 @@ async def user_prompt_submit(
                     sort_direction="desc",
                     recency_weight=0.0,
                     search_mode="hybrid",
+                    recent_fallback=False,
                 )
                 results = getattr(result, "results", None) or []
                 relevant = [
@@ -764,6 +815,14 @@ async def user_prompt_submit(
                     for r in results
                     if (getattr(r, "similarity_score", 0) or 0) > threshold
                 ]
+                if relevant and ide_session_id:
+                    try:
+                        relevant = _without_own_answers(
+                            relevant,
+                            await hook_service.get_answers_in_context(ide_session_id),
+                        )
+                    except Exception as e:  # noqa: BLE001
+                        logger.warning(f"own-answer lookup failed: {e}")
                 if relevant:
                     # SearchResult 객체를 공유 포맷터(recall.render_memory_lines)로
                     # 넘긴다: 정규화(SearchResult→dict) → enrichment 배치 병합 →
@@ -1129,7 +1188,8 @@ async def stop(
 
     The Q is paired from the event stream (the last recorded prompt for this
     session) so the saved memory keeps its question context without reading
-    the transcript file.
+    the transcript file. A short instruction also brings an excerpt of the
+    answer it replies to.
     """
     if payload.stop_hook_active:
         return _ok("stop: skip (stop_hook_active)")
@@ -1161,7 +1221,7 @@ async def stop(
         except Exception as e:  # noqa: BLE001 — a hook must never raise into the caller
             logger.warning(f"injected-memory judge call failed: {e}")
 
-    if len(message) < 50:
+    if len(message) < _MIN_ANSWER_CHARS:
         return _ok("stop: skip (message too short)")
     if _save_marker_present(message):
         return _ok("stop: skip (already saved via MCP)")
@@ -1206,7 +1266,19 @@ async def stop(
 
     content = message
     if question and not _is_noise(question):
-        content = f"Q: {question[:500]}\n\nA: {message[:_MAX_CONTENT]}"
+        context = ""
+        if ide_session_id and len(question.strip()) <= _SHORT_INSTRUCTION_MAX_CHARS:
+            try:
+                excerpt = _previous_answer_excerpt(
+                    await hook_service.get_previous_answer(
+                        ide_session_id, before=payload.hook_fired_at
+                    )
+                )
+                if excerpt:
+                    context = f"\n\n직전 답변: {excerpt}"
+            except Exception as e:  # noqa: BLE001 — hooks must not break the session
+                logger.warning(f"previous-answer lookup failed: {e}")
+        content = f"Q: {question[:500]}{context}{_ANSWER_SPLIT}{message[:_MAX_CONTENT]}"
 
     background_tasks.add_task(
         _save_memory,

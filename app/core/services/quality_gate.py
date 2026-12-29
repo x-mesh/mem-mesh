@@ -103,7 +103,8 @@ def content_quality_gate(content: str) -> str:
 # ``improve`` worker to be distilled.
 # ---------------------------------------------------------------------------
 
-# The stop-hook Q&A pairing format is ``Q: <prompt>\n\nA: <reply>`` (see
+# The stop-hook Q&A pairing format is ``Q: <prompt>\n\nA: <reply>``, with a
+# previous-answer excerpt in between for a short prompt (see
 # route_modules/hooks.py). Match a "Q:" opener followed by a blank-line "A:".
 _QA_DUMP_RE = re.compile(r"^\s*Q:\s.*?\n\s*\n\s*A:\s", re.DOTALL)
 
