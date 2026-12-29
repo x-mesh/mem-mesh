@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.42.0] - 2026-12-29
+
 ### Added
 
 - `고쳐`, `다음`처럼 20자 이하의 짧은 지시로 끝난 턴을 Stop 훅이 저장할 때 직전 답변의 발췌(앞 400자와 뒤 200자)를 `직전 답변:`으로 함께 남긴다. 지시만 저장하면 무엇을 고치거나 진행했는지 나중에 알 수 없었다. 서버를 거치지 않는 로컬용 셸 훅은 바뀌지 않는다. (`app/web/dashboard/route_modules/hooks.py`, `app/core/services/hook.py`)
