@@ -391,6 +391,38 @@ class HookService:
         earlier stamped prompt pairs with nothing rather than the wrong one.
         Sessions without stamps (older hooks) keep record order (turn_index).
         """
+        row = await self._last_prompt_row(ide_session_id, before)
+        return row["prompt"] if row else None
+
+    async def get_previous_answer(
+        self, ide_session_id: str, before: Optional[float] = None
+    ) -> Optional[str]:
+        """The answer on record before the prompt ``get_last_prompt`` returns.
+
+        Anchored on that prompt rather than on the newest Stop: the handler
+        records the finishing turn's own answer first, and a late Stop can
+        arrive after a later turn's answer. SubagentStop events also carry an
+        ``assistant_message`` but are not what the user replied to.
+        """
+        prompt = await self._last_prompt_row(ide_session_id, before)
+        if not prompt:
+            return None
+        stamp = prompt["client_fired_at"] if before is not None else None
+        column = "turn_index" if stamp is None else "client_fired_at"
+        row = await self.db.fetchone(
+            f"""
+            SELECT assistant_message FROM hook_events
+            WHERE ide_session_id = ? AND event_name = 'Stop'
+              AND assistant_message IS NOT NULL AND assistant_message != ''
+              AND {column} < ?
+            ORDER BY {column} DESC
+            LIMIT 1
+            """,
+            (ide_session_id, prompt["turn_index"] if stamp is None else stamp),
+        )
+        return row["assistant_message"] if row else None
+
+    async def _last_prompt_row(self, ide_session_id: str, before: Optional[float]):
         if not ide_session_id:
             return None
         if before is not None:
@@ -403,9 +435,9 @@ class HookService:
                 (ide_session_id,),
             )
             if stamped:
-                row = await self.db.fetchone(
+                return await self.db.fetchone(
                     """
-                    SELECT prompt FROM hook_events
+                    SELECT prompt, turn_index, client_fired_at FROM hook_events
                     WHERE ide_session_id = ? AND prompt IS NOT NULL AND prompt != ''
                       AND client_fired_at IS NOT NULL AND client_fired_at < ?
                     ORDER BY client_fired_at DESC
@@ -413,17 +445,15 @@ class HookService:
                     """,
                     (ide_session_id, before),
                 )
-                return row["prompt"] if row else None
-        row = await self.db.fetchone(
+        return await self.db.fetchone(
             """
-            SELECT prompt FROM hook_events
+            SELECT prompt, turn_index, client_fired_at FROM hook_events
             WHERE ide_session_id = ? AND prompt IS NOT NULL AND prompt != ''
             ORDER BY turn_index DESC
             LIMIT 1
             """,
             (ide_session_id,),
         )
-        return row["prompt"] if row else None
 
     async def count_other_sessions_with_prompt(
         self,
