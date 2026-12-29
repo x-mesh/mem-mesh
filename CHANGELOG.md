@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `고쳐`, `다음`처럼 20자 이하의 짧은 지시로 끝난 턴을 Stop 훅이 저장할 때 직전 답변의 발췌(앞 400자와 뒤 200자)를 `직전 답변:`으로 함께 남긴다. 지시만 저장하면 무엇을 고치거나 진행했는지 나중에 알 수 없었다. 서버를 거치지 않는 로컬용 셸 훅은 바뀌지 않는다. (`app/web/dashboard/route_modules/hooks.py`, `app/core/services/hook.py`)
+
+### Fixed
+
+- 프롬프트 훅이 현재 대화에 남아 있는 같은 세션의 답변을 메모리로 다시 주입하던 문제를 고쳤다. 대화가 압축되면 이전 답변이 대화에 없으므로 다시 주입될 수 있다. (`app/web/dashboard/route_modules/hooks.py`, `app/core/services/hook.py`)
+- 관련 메모리를 찾지 못한 프롬프트에 무관한 최근 메모리를 주입하던 문제를 고쳤다. 메모리가 적은 프로젝트일수록 자주 일어났다. 이제 주입을 건너뛴다. 프롬프트 훅에만 적용되며 다른 검색의 결과는 그대로다. (`app/core/database/base.py`, `app/core/services/unified_search.py`)
+
 ## [1.41.4] - 2026-12-28
 
 ### Fixed
