@@ -8,6 +8,7 @@ the list, and the cache/metric key must not collide with a single-project search
 """
 
 import os
+import struct
 import tempfile
 from contextlib import asynccontextmanager
 
@@ -44,6 +45,186 @@ async def _add_memory(db, mid, project_id, content):
         """,
         (mid, content, f"hash-{mid}", project_id, b"1"),
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("scope", ["frontend", ["frontend", "backend"]])
+async def test_vector_candidates_scoped_before_limit(scope):
+    async with _temp_db() as db:
+        for i in range(12):
+            mid = str(i)
+            await _add_memory(db, mid, "frontend" if i >= 10 else "other", mid)
+            await db.execute(
+                "INSERT INTO memory_embeddings(memory_id,embedding) VALUES (?,?)",
+                (mid, struct.pack("3f", i, 0, 0)),
+            )
+        rows = await db.vector_search(
+            struct.pack("3f", 0, 0, 0),
+            2,
+            {"project_id": scope, "recent_fallback": False},
+        )
+        assert [row["id"] for row in rows] == ["10", "11"]
+
+
+@pytest.mark.asyncio
+async def test_hybrid_phrase_candidates_preserve_scope_and_exact_mode():
+    from app.core.embeddings.service import EmbeddingService
+    from app.core.services.unified_search import UnifiedSearchService
+
+    async with _temp_db() as db:
+        for mid, project in [("inside", "alpha"), ("outside", "beta")]:
+            await _add_memory(
+                db, mid, project, "중단된 요청은 재시도 대상에서 제외한다"
+            )
+        svc = UnifiedSearchService(db, EmbeddingService(preload=False))
+        query = "중단된 요청은 재시도 횟수에 넣지 않기로 한 이유"
+        filters = {"project_id": "alpha"}
+        assert not (await svc._exact_search(query, filters, 5)).results
+        relaxed = await svc._exact_search(query, filters, 5, phrase_query=query)
+        assert [row.id for row in relaxed.results] == ["inside"]
+
+
+def test_expansion_keeps_original_first_and_translation_order():
+    from types import SimpleNamespace
+
+    from app.core.services.unified_search import UnifiedSearchService
+
+    service = SimpleNamespace(
+        query_expander=None,
+        enable_korean_optimization=True,
+        _is_korean=lambda query: True,
+        korean_translations={"비용": ["cost", "expense", "cost"]},
+    )
+    assert (
+        UnifiedSearchService._expand_query(service, "비용 확인")
+        == "비용 확인 cost expense"
+    )
+
+
+@pytest.mark.asyncio
+async def test_legacy_fts_trigger_migration_skips_recall_and_tracks_edits():
+    async with _temp_db() as db:
+        await db.execute("DROP TRIGGER memories_au")
+        await db.execute(
+            "CREATE TRIGGER memories_au AFTER UPDATE ON memories BEGIN SELECT 1; END"
+        )
+        await db._initializer._create_fts_tables()
+        await db._initializer._create_fts_tables()
+        await _add_memory(db, "before", "alpha", "oldword")
+        async with db.transaction():
+            start = (await db.fetchone("SELECT total_changes()"))[0]
+            await db.execute("UPDATE memories SET access_count=1 WHERE id='before'")
+            assert (await db.fetchone("SELECT total_changes()"))[0] == start + 1
+            await db.execute(
+                "UPDATE memories SET id='after', content='newword', project_id='beta' WHERE id='before'"
+            )
+            row = await db.fetchone(
+                "SELECT id,project_id FROM memories_fts WHERE memories_fts MATCH 'newword'"
+            )
+            assert tuple(row) == ("after", "beta")
+            assert not await db.fetchall(
+                "SELECT id FROM memories_fts WHERE memories_fts MATCH 'oldword'"
+            )
+            await db.execute("DELETE FROM memories WHERE id='after'")
+            assert not await db.fetchall(
+                "SELECT id FROM memories_fts WHERE memories_fts MATCH 'newword'"
+            )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "changed", [{"search_mode": "exact"}, {"source": "manual"}, {"tag": "release"}]
+)
+async def test_search_cache_isolated_by_request(changed):
+    from unittest.mock import AsyncMock
+
+    from app.core.embeddings.service import EmbeddingService
+    from app.core.schemas.responses import SearchResponse, SearchResult
+    from app.core.services.unified_search import UnifiedSearchService
+
+    async with _temp_db() as db:
+        svc = UnifiedSearchService(
+            db,
+            EmbeddingService(preload=False),
+            enable_quality_features=False,
+            enable_noise_filter=False,
+        )
+        svc.cache_manager.clear_all_caches()
+
+        def response(mid):
+            return SearchResponse(
+                results=[
+                    SearchResult(
+                        id=mid,
+                        project_id="alpha",
+                        content="example.ts",
+                        similarity_score=0.9,
+                        created_at="2026-01-01",
+                        category="task",
+                        source="manual",
+                    )
+                ],
+                total=1,
+            )
+
+        svc._hybrid_search = AsyncMock(
+            side_effect=[response("first"), response("second")]
+        )
+        svc._exact_search = AsyncMock(return_value=response("second"))
+        params = dict(search_mode="hybrid", read_view="raw", record_access=False)
+        try:
+            for args, expected in [
+                (params, "first"),
+                ({**params, **changed}, "second"),
+                ({**params, **changed}, "second"),
+            ]:
+                found = await svc.search("example.ts", **args)
+                assert found.results[0].id == expected
+            assert svc._hybrid_search.await_count + svc._exact_search.await_count == 2
+        finally:
+            svc.cache_manager.clear_all_caches()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "path", ["exact", "fuzzy", "text", "vector", "recent", "fallback", "prefix"]
+)
+async def test_source_and_literal_tag_before_limit(path):
+    from app.core.embeddings.service import EmbeddingService
+    from app.core.services.unified_search import UnifiedSearchService
+
+    async with _temp_db() as db:
+        for i, (source, tags) in enumerate(
+            [("other", '["r_1"]'), ("manual", '["rx1"]'), ("manual", '["r_1"]')]
+        ):
+            mid = f"aaaaaaaa-{i}"
+            await _add_memory(db, mid, "alpha", "sharedword")
+            await db.execute(
+                "UPDATE memories SET source=?, tags=? WHERE id=?", (source, tags, mid)
+            )
+            await db.execute(
+                "INSERT INTO memory_embeddings(memory_id, embedding) VALUES (?,?)",
+                (mid, struct.pack("3f", i, 0, 0)),
+            )
+        svc = UnifiedSearchService(db, EmbeddingService(preload=False))
+        filters = {"source": "manual", "tag": "r_1"}
+        if path in {"recent", "fallback", "vector"}:
+            if path == "vector":
+                rows = await db.vector_search(
+                    struct.pack("3f", 0, 0, 0), 1, {**filters, "recent_fallback": False}
+                )
+            elif path == "recent":
+                rows = await db.get_recent_memories(5, filters=filters)
+            else:
+                rows = await db._fallback_search(5, filters)
+            ids = [row["id"] for row in rows]
+        elif path == "prefix":
+            found = await svc.search("aaaaaaaa", **filters, record_access=False)
+            ids = [row.id for row in found.results]
+        else:
+            found = await getattr(svc, f"_{path}_search")("sharedword", filters, 5)
+            ids = [row.id for row in found.results]
+        assert ids == ["aaaaaaaa-2"]
 
 
 def test_value_filter_clause_scalar_and_list():

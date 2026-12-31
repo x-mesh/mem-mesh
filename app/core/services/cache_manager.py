@@ -223,6 +223,7 @@ class SmartCacheManager:
         limit: int = 5,
         read_view: str = "raw",
         read_revision: int = 0,
+        request_options: Optional[Dict[str, Any]] = None,
     ) -> Optional[Any]:
         """
         Get cached search results
@@ -237,6 +238,7 @@ class SmartCacheManager:
             limit=limit,
             read_view=read_view,
             read_revision=read_revision,
+            request_options=request_options,
         )
         return self.search_cache.get(cache_key)
 
@@ -249,6 +251,7 @@ class SmartCacheManager:
         limit: int = 5,
         read_view: str = "raw",
         read_revision: int = 0,
+        request_options: Optional[Dict[str, Any]] = None,
     ) -> None:
         """Cache search results"""
         cache_key = self._generate_cache_key(
@@ -258,6 +261,7 @@ class SmartCacheManager:
             limit=limit,
             read_view=read_view,
             read_revision=read_revision,
+            request_options=request_options,
         )
         self.search_cache.set(cache_key, results)
 
