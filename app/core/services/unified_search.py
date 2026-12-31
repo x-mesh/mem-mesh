@@ -834,7 +834,9 @@ class UnifiedSearchService:
 
         # Vector Search Task
         vector_task = self.db.vector_search(
-            embedding=query_embedding, limit=search_limit, filters=filters
+            embedding=query_embedding,
+            limit=search_limit,
+            filters={**filters, "positive_similarity_only": True},
         )
 
         # Text Search Task (Exact Match)
@@ -1251,7 +1253,9 @@ class UnifiedSearchService:
 
         # Vector search
         raw_results = await self.db.vector_search(
-            embedding=query_embedding, limit=limit, filters=filters
+            embedding=query_embedding,
+            limit=limit,
+            filters={**filters, "positive_similarity_only": True},
         )
 
         if not raw_results:

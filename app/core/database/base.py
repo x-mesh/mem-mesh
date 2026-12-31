@@ -398,6 +398,10 @@ class Database:
                         if filters.get("starred_only"):
                             filter_conditions.append("m.is_starred = 1")
 
+                    if filters and filters.get("positive_similarity_only"):
+                        # Unified search clamps 1 - distance / 2 to zero here.
+                        # Zero-evidence rows must not suppress the optional recent fallback.
+                        filter_conditions.append("ve.distance < 2.0")
                     base_query += f" WHERE {' AND '.join(filter_conditions)}"
 
                     base_query += f" ORDER BY ve.distance LIMIT {limit}"
