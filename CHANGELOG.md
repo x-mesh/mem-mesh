@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.42.1] - 2027-01-02
+
 ### Changed
 
 - 메모리 열람 횟수만 바뀔 때는 전문 검색 인덱스를 갱신하지 않는다. 검색할 때마다 열람 횟수를 기록하면서 내용이 그대로인 인덱스까지 다시 써서 검색이 느려졌다. 업데이트 후 첫 시작 때 기존 트리거를 자동으로 교체한다. (`app/core/database/initializer.py`)
