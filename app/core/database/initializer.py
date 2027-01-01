@@ -606,17 +606,29 @@ class DatabaseInitializer:
                     DELETE FROM memories_fts WHERE id = old.id;
                 END;
             """)
-            # UPDATE
-            conn.execute("""
-                CREATE TRIGGER IF NOT EXISTS memories_au AFTER UPDATE ON memories BEGIN
-                    UPDATE memories_fts SET 
-                        content = new.content,
-                        project_id = new.project_id,
-                        category = new.category,
-                        created_at = new.created_at
-                    WHERE id = old.id;
-                END;
-            """)
+            # Replace the legacy all-column trigger atomically. Recall counters
+            # are updated on every search and do not change any indexed field.
+            conn.execute("SAVEPOINT migrate_fts_update_trigger")
+            try:
+                existing = conn.execute(
+                    "SELECT sql FROM sqlite_master WHERE type='trigger' AND name='memories_au'"
+                ).fetchone()
+                if existing and "after update on" in " ".join(
+                    existing[0].lower().split()
+                ):
+                    conn.execute("DROP TRIGGER memories_au")
+                conn.execute("""
+                    CREATE TRIGGER IF NOT EXISTS memories_au AFTER UPDATE OF id, content, project_id, category, created_at ON memories BEGIN
+                        UPDATE memories_fts SET id = new.id, content = new.content,
+                            project_id = new.project_id, category = new.category,
+                            created_at = new.created_at WHERE id = old.id;
+                    END;
+                """)
+            except Exception:
+                conn.execute("ROLLBACK TO migrate_fts_update_trigger")
+                raise
+            finally:
+                conn.execute("RELEASE migrate_fts_update_trigger")
 
             logger.info("FTS tables and triggers initialized")
 

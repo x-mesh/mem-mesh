@@ -343,18 +343,30 @@ class Database:
 
                     # Table name is from a fixed slot allowlist (active_embedding_table),
                     # never user input — safe to interpolate.
+                    scope_clause, scope_params = value_filter_clause(
+                        (filters or {}).get("project_id"), column="project_id"
+                    )
+                    if filters and (filters.get("source") or filters.get("tag")):
+                        extra, values = await self.source_tag_sql(filters)
+                        scope_clause = (scope_clause or "1=1") + extra
+                        scope_params.extend(values)
+                    vector_scope = (
+                        f"AND memory_id IN (SELECT id FROM memories WHERE {scope_clause})"
+                        if scope_clause
+                        else ""
+                    )
                     base_query = f"""
                         SELECT m.*, ve.distance
                         FROM memories m
                         JOIN (
                             SELECT memory_id, distance
                             FROM {active_table}
-                            WHERE embedding MATCH ?
+                            WHERE embedding MATCH ? {vector_scope}
                             ORDER BY distance
                             LIMIT ?
                         ) ve ON m.id = ve.memory_id
                     """
-                    params = [embedding_json, inner_limit]
+                    params = [embedding_json, *scope_params, inner_limit]
 
                     # Reconcile: hide deprecated (superseded) memories from search.
                     # Applied unconditionally, not only when other filters exist.
@@ -386,6 +398,10 @@ class Database:
                         if filters.get("starred_only"):
                             filter_conditions.append("m.is_starred = 1")
 
+                    if filters and filters.get("positive_similarity_only"):
+                        # Unified search clamps 1 - distance / 2 to zero here.
+                        # Zero-evidence rows must not suppress the optional recent fallback.
+                        filter_conditions.append("ve.distance < 2.0")
                     base_query += f" WHERE {' AND '.join(filter_conditions)}"
 
                     base_query += f" ORDER BY ve.distance LIMIT {limit}"
@@ -425,6 +441,9 @@ class Database:
         params = []
 
         if filters:
+            extra, values = await self.source_tag_sql(filters)
+            base_query += extra
+            params.extend(values)
             if filters.get("project_id"):
                 _pcond, _pp = value_filter_clause(
                     filters["project_id"], column="project_id"
@@ -456,21 +475,40 @@ class Database:
         )
         return row is not None
 
-    async def _tag_filter_sql(self, tag: str) -> Tuple[str, list]:
+    async def source_tag_sql(
+        self, filters: dict, *, joined: bool = False
+    ) -> Tuple[str, list]:
+        table = "m" if joined else "memories"
+        clause, params = "", []
+        if filters.get("source"):
+            clause = f" AND {table}.source = ?"
+            params.append(filters["source"])
+        if filters.get("tag"):
+            extra, values = await self._tag_filter_sql(filters["tag"], joined=joined)
+            clause += extra
+            params.extend(values)
+        return clause, params
+
+    async def _tag_filter_sql(
+        self, tag: str, *, joined: bool = False
+    ) -> Tuple[str, list]:
         """AND-clause matching ``tag`` in source tags (memories.tags) OR the
         enrichment topic tags (memory_enrichment.tags), so a faceted enrichment
         tag filters correctly. The enrichment leg is added only when its (lazy)
         table exists."""
-        like = f'%"{tag}"%'
+        table = "m" if joined else "memories"
+
+        def has_tag(column: str) -> str:
+            return f"EXISTS (SELECT 1 FROM json_each(CASE WHEN json_valid({column}) THEN {column} ELSE '[]' END) j WHERE j.value = ?)"
+
+        direct = has_tag(f"{table}.tags")
         if await self._table_exists("memory_enrichment"):
             return (
-                " AND (JSON_EXTRACT(tags, '$') LIKE ? OR EXISTS ("
-                "SELECT 1 FROM memory_enrichment e "
-                "WHERE e.memory_id = memories.id "
-                "AND JSON_EXTRACT(e.tags, '$') LIKE ?))",
-                [like, like],
+                f" AND ({direct} OR EXISTS (SELECT 1 FROM memory_enrichment e "
+                f"WHERE e.memory_id = {table}.id AND {has_tag('e.tags')}))",
+                [tag, tag],
             )
-        return (" AND JSON_EXTRACT(tags, '$') LIKE ?", [like])
+        return (" AND " + direct, [tag])
 
     async def get_recent_memories(
         self,

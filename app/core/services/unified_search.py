@@ -327,7 +327,11 @@ class UnifiedSearchService:
             id_match = _MEMORY_ID_QUERY_RE.search(query)
             if id_match:
                 id_response = await self._search_by_id_prefix(
-                    id_match.group(0), project_id=project_scope, limit=limit
+                    id_match.group(0),
+                    project_id=project_scope,
+                    limit=limit,
+                    source=source,
+                    tag=tag,
                 )
                 if id_response is not None:
                     # The id shortcut bypasses the filters dict — apply the
@@ -434,6 +438,7 @@ class UnifiedSearchService:
         # cache key — a filtered query must never read (or seed) the unfiltered
         # entry, so the cache is bypassed entirely for anchored searches.
         # recent_fallback=False is likewise absent from the key.
+        cache_args = None
         if (
             offset == 0
             and query
@@ -441,14 +446,31 @@ class UnifiedSearchService:
             and not starred_only
             and recent_fallback
         ):
-            cached_results = await self.cache_manager.get_cached_search(
+            cache_args = dict(
                 query=expanded_query,
                 project_id=cache_project,
                 category=cache_cat,
                 limit=limit,
                 read_view=read_view,
                 read_revision=await self.effective_read.get_read_revision(),
+                request_options={
+                    "query": original_query,
+                    "mode": search_mode,
+                    "source": source,
+                    "tag": tag,
+                    "projects": sorted(scope_ids) if scope_ids else project_id,
+                    "categories": sorted(categories) if categories else category,
+                    "sort": sort_by,
+                    "direction": sort_direction,
+                    "recency": recency_weight,
+                    "quality": min_quality_score,
+                    "time_range": time_range,
+                    "date_from": date_from,
+                    "date_to": date_to,
+                    "temporal_mode": temporal_mode,
+                },
             )
+            cached_results = await self.cache_manager.get_cached_search(**cache_args)
             if cached_results:
                 logger.info(
                     f"[Cache HIT] Returning cached results for query: '{query}'"
@@ -513,8 +535,19 @@ class UnifiedSearchService:
         else:
             # hybrid or smart (default)
             result = await self._hybrid_search(
-                expanded_query, filters, limit, recency_weight
+                expanded_query, filters, limit, recency_weight, original_query
             )
+
+        retrieval_order = (
+            {row.id: rank for rank, row in enumerate(result.results, 1)}
+            if search_mode == "hybrid"
+            and sort_by == "relevance"
+            and self.enable_quality_features
+            and self._is_korean(original_query)
+            and len(original_query.split()) >= 4
+            and not apply_temporal
+            else {}
+        )
 
         # 6. Temporal filter/boost/decay (Temporal-Aware Search)
         if result.results and (
@@ -542,6 +575,15 @@ class UnifiedSearchService:
         # 8. Project name match boosting (applied before normalization)
         if result.results and original_query:
             result = self._boost_project_name_match(original_query, result)
+
+        if retrieval_order and result.results:
+            # Quality and noise scores use a different scale from retrieval scores.
+            # Fuse ranks so a metadata preference cannot erase retrieval evidence.
+            for quality_rank, row in enumerate(result.results, 1):
+                row.similarity_score = (
+                    0.5 / retrieval_order[row.id] + 0.5 / quality_rank
+                )
+            result.results.sort(key=lambda row: row.similarity_score, reverse=True)
 
         # 9. Score normalization (when enabled)
         if self.enable_score_normalization and self.score_normalizer and result.results:
@@ -572,23 +614,8 @@ class UnifiedSearchService:
 
         # 9. Save to cache (only when offset=0; anchored searches bypass the
         # cache — see the cache-check comment above)
-        if (
-            offset == 0
-            and query
-            and result.results
-            and not anchored_path
-            and not starred_only
-            and recent_fallback
-        ):
-            await self.cache_manager.cache_search_results(
-                query=expanded_query,
-                results=result,
-                project_id=cache_project,
-                category=cache_cat,
-                limit=limit,
-                read_view=read_view,
-                read_revision=await self.effective_read.get_read_revision(),
-            )
+        if cache_args is not None and result.results:
+            await self.cache_manager.cache_search_results(results=result, **cache_args)
 
         # 9. Log search duration
         search_time = time.perf_counter() - start_time
@@ -623,7 +650,9 @@ class UnifiedSearchService:
 
         # 13. Expand with relation graph (supplement only when results are sparse)
         if result.results and len(result.results) < 3:
-            related = await self._expand_with_relations(result, limit=3)
+            related = await self._expand_with_relations(
+                result, limit=3, source=source, tag=tag
+            )
             if related:
                 result.related_memories = related
 
@@ -669,14 +698,14 @@ class UnifiedSearchService:
 
     def _expand_query(self, query: str) -> str:
         """쿼리 확장 (한영 번역 + Query Expander)"""
-        expanded_terms = set([query])
+        expanded_terms = {query: None}
 
         # 1. Use Query Expander (if available)
         if self.query_expander:
             try:
                 expanded = self.query_expander.expand_query(query)
                 if expanded != query:
-                    expanded_terms.add(expanded)
+                    expanded_terms[expanded] = None
             except Exception as e:
                 logger.warning(f"Query expander failed: {e}")
 
@@ -685,7 +714,7 @@ class UnifiedSearchService:
             words = query.lower().split()
             for word in words:
                 if word in self.korean_translations:
-                    expanded_terms.update(self.korean_translations[word])
+                    expanded_terms.update(dict.fromkeys(self.korean_translations[word]))
 
         # 3. Combine
         if len(expanded_terms) > 1:
@@ -776,7 +805,12 @@ class UnifiedSearchService:
         return SearchResponse(results=search_results, total=total_count)
 
     async def _hybrid_search(
-        self, query: str, filters: Dict[str, Any], limit: int, recency_weight: float
+        self,
+        query: str,
+        filters: Dict[str, Any],
+        limit: int,
+        recency_weight: float,
+        original_query: str,
     ) -> SearchResponse:
         """
         RRF 기반 하이브리드 검색 (벡터 + 텍스트 병렬 수행)
@@ -800,11 +834,15 @@ class UnifiedSearchService:
 
         # Vector Search Task
         vector_task = self.db.vector_search(
-            embedding=query_embedding, limit=search_limit, filters=filters
+            embedding=query_embedding,
+            limit=search_limit,
+            filters={**filters, "positive_similarity_only": True},
         )
 
         # Text Search Task (Exact Match)
-        text_task = self._exact_search(query, filters, search_limit)
+        text_task = self._exact_search(
+            query, filters, search_limit, phrase_query=original_query
+        )
 
         # Wait for both
         raw_vector_results, text_response = await asyncio.gather(vector_task, text_task)
@@ -1021,7 +1059,13 @@ class UnifiedSearchService:
         return list(sub_tokens)
 
     async def _search_by_id_prefix(
-        self, query: str, *, project_id: Any = None, limit: int = 25
+        self,
+        query: str,
+        *,
+        project_id: Any = None,
+        limit: int = 25,
+        source: Optional[str] = None,
+        tag: Optional[str] = None,
     ) -> Optional[SearchResponse]:
         """Direct lookup for an id-shaped query (8+ hex chars, optional UUID
         rest). Returns None when nothing matches so the caller falls through to
@@ -1038,6 +1082,10 @@ class UnifiedSearchService:
         if _pcond:
             sql += " AND " + _pcond
             params.extend(_pp)
+        if source or tag:
+            extra, values = await self.db.source_tag_sql({"source": source, "tag": tag})
+            sql += extra
+            params.extend(values)
         sql += " ORDER BY created_at DESC LIMIT ?"
         params.append(max(1, min(limit, 50)))
         try:
@@ -1066,7 +1114,12 @@ class UnifiedSearchService:
         return SearchResponse(results=results, total=len(results))
 
     async def _exact_search(
-        self, query: str, filters: Dict[str, Any], limit: int
+        self,
+        query: str,
+        filters: Dict[str, Any],
+        limit: int,
+        *,
+        phrase_query: Optional[str] = None,
     ) -> SearchResponse:
         """정확한 텍스트 매칭 검색"""
         # Prepare FTS Query
@@ -1100,6 +1153,11 @@ class UnifiedSearchService:
         """
         params = [fts_query]
 
+        if filters.get("source") or filters.get("tag"):
+            extra, values = await self.db.source_tag_sql(filters, joined=True)
+            sql += extra
+            params.extend(values)
+
         if filters:
             if filters.get("project_id"):
                 _pcond, _pp = value_filter_clause(
@@ -1130,6 +1188,26 @@ class UnifiedSearchService:
 
         try:
             rows = await self.db.fetchall(sql, tuple(params))
+
+            # A question may quote a decision verbatim but paraphrase its ending.
+            # Only hybrid search relaxes an empty match; Exact stays conjunctive.
+            if (
+                not rows
+                and phrase_query
+                and self.enable_korean_optimization
+                and self._is_korean(phrase_query)
+            ):
+                words = re.findall(r"[^\W_]+", phrase_query)[:32]
+                if len(words) >= 4:
+                    phrases = dict.fromkeys(
+                        '"' + " ".join(words[i : i + 3]) + '"'
+                        for i in range(len(words) - 2)
+                    )
+                    params[0] = " OR ".join(phrases)
+                    rows = await self.db.fetchall(sql, tuple(params))
+                    logger.debug(
+                        "Hybrid phrase search returned %d candidates", len(rows)
+                    )
 
             results = []
             # Calculate score based on FTS rank (0.9 ~ 0.7 range by rank)
@@ -1175,7 +1253,9 @@ class UnifiedSearchService:
 
         # Vector search
         raw_results = await self.db.vector_search(
-            embedding=query_embedding, limit=limit, filters=filters
+            embedding=query_embedding,
+            limit=limit,
+            filters={**filters, "positive_similarity_only": True},
         )
 
         if not raw_results:
@@ -1255,6 +1335,11 @@ class UnifiedSearchService:
             if filters.get("starred_only"):
                 base_query += " AND is_starred = 1"
 
+        if filters.get("source") or filters.get("tag"):
+            extra, values = await self.db.source_tag_sql(filters)
+            base_query += extra
+            params.extend(values)
+
         # Fuzzy scoring is a Python SequenceMatcher loop, O(rows × words); it only
         # needs a modest candidate pool. limit*3 (not *10) cuts the scoring cost
         # ~80% on prod with no typo-tolerance quality loss.
@@ -1330,6 +1415,10 @@ class UnifiedSearchService:
             "AND COALESCE(status, 'canonical') = 'canonical'"
         )
         params = [f"%{query}%"]
+        if filters.get("source") or filters.get("tag"):
+            extra, values = await self.db.source_tag_sql(filters)
+            base_query += extra
+            params.extend(values)
 
         if filters:
             if filters.get("project_id"):
@@ -1483,6 +1572,8 @@ class UnifiedSearchService:
         result: SearchResponse,
         limit: int = 3,
         top_n: int = 3,
+        source: Optional[str] = None,
+        tag: Optional[str] = None,
     ) -> Optional[List[SearchResult]]:
         """검색 결과 상위 N개의 관계 그래프를 순회하여 관련 메모리를 확장 로드"""
         try:
@@ -1515,9 +1606,14 @@ class UnifiedSearchService:
 
             # Step 2: Batch lookup to eliminate N+1
             placeholders = ",".join("?" for _ in candidate_ids)
+            extra, values = (
+                await self.db.source_tag_sql({"source": source, "tag": tag})
+                if source or tag
+                else ("", [])
+            )
             rows = await self.db.fetchall(
-                f"SELECT id, content, created_at, project_id, category, source, client, tags, anchors, is_starred FROM memories WHERE id IN ({placeholders})",
-                tuple(candidate_ids.keys()),
+                f"SELECT id, content, created_at, project_id, category, source, client, tags, anchors, is_starred FROM memories WHERE id IN ({placeholders}){extra}",
+                (*candidate_ids, *values),
             )
 
             related_memories = []
