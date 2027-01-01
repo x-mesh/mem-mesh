@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- 메모리 열람 횟수만 바뀔 때는 전문 검색 인덱스를 갱신하지 않는다. 검색할 때마다 열람 횟수를 기록하면서 내용이 그대로인 인덱스까지 다시 써서 검색이 느려졌다. 업데이트 후 첫 시작 때 기존 트리거를 자동으로 교체한다. (`app/core/database/initializer.py`)
+
+### Fixed
+
+- 네 단어 이상의 한국어 질문이 저장된 문장과 일부만 달라도 텍스트 검색 후보가 하나도 나오지 않던 문제를 고쳤다. 하이브리드 검색에서 후보가 없으면 질문의 연속된 세 단어로 다시 찾는다. `exact` 모드는 그대로다. (`app/core/services/unified_search.py`)
+- 프로젝트·출처·태그로 좁힌 검색에서 조건에 맞는 메모리가 빠지던 문제를 고쳤다. 벡터 검색이 전체 메모리에서 후보 수를 제한한 뒤 조건을 적용했다. 이제 조건을 먼저 적용한다. (`app/core/database/base.py`, `app/core/services/unified_search.py`)
+- 검색 모드, 출처, 태그, 정렬, 기간 등이 다른 요청이 같은 캐시 결과를 받을 수 있던 문제를 고쳤다. (`app/core/services/cache_manager.py`, `app/core/services/unified_search.py`)
+
 ## [1.42.0] - 2026-12-29
 
 ### Added
